@@ -34,18 +34,18 @@ Using serialized hardware cycle counters (`lfence; rdtsc`) and Welford online va
 
 $$|t| = \frac{|\mu_0 - \mu_1|}{\sqrt{\frac{s_0^2}{n_0} + \frac{s_1^2}{n_1}}}$$
 
-| Audited Routine | Class 0 Mean | Class 1 Mean | Welch's $\|t\|$ | Verdict (`\|t\| < 4.50` threshold) |
+| Routine | Class 0 | Class 1 | Welch $\|t\|$ | Verdict (`\|t\| < 4.50`) |
 |---|---:|---:|---:|---|
-| **`unsafe_memeq` (512 B early-exit control)** | `63.00 cyc` | `823.63 cyc` | **`1909.75`** | **TIMING LEAK DETECTED (control confirmed)** |
-| **`ct_memeq_32` (`0` conditional jumps)** | `61.57 cyc` | `62.31 cyc` | **`1.82`** | **CONSTANT-TIME PASS** |
-| **`chacha20_block` (pure ARX, zero S-box)** | `876.44 cyc` | `876.64 cyc` | **`0.37`** | **CONSTANT-TIME PASS** |
-| **`poly1305_mac` (branchless $\bmod\ 2^{130}-5$)** | `330.07 cyc` | `331.62 cyc` | **`1.61`** | **CONSTANT-TIME PASS** |
+| **`unsafe_memeq`** (512 B early-exit control) | `63.00 cyc` | `823.63 cyc` | **`1909.75`** | **LEAK CONFIRMED** |
+| **`ct_memeq_32`** (`0` conditional jumps) | `61.57 cyc` | `62.31 cyc` | **`1.82`** | **CONSTANT-TIME PASS** |
+| **`chacha20_block`** (pure ARX, zero S-box) | `876.44 cyc` | `876.64 cyc` | **`0.37`** | **CONSTANT-TIME PASS** |
+| **`poly1305_mac`** (branchless mod $2^{130}-5$) | `330.07 cyc` | `331.62 cyc` | **`1.61`** | **CONSTANT-TIME PASS** |
 
 ### 3. Pure Scalar x86-64 Throughput (`./sigil bench`, 4 MiB payload)
 
 | Primitive | Standard | Cycles / Byte | Throughput |
 |---|---|---:|---:|
-| **Poly1305** (3-limb radix-$2^{64}$ `mul`/`adc`) | RFC 8439 §2.5 | **`1.54 cyc/B`** | **`2,448.46 MB/s`** |
+| **Poly1305** (3-limb radix-2⁶⁴ `mul`/`adc`) | RFC 8439 §2.5 | **`1.54 cyc/B`** | **`2,448.46 MB/s`** |
 | **ChaCha20** (20-round ARX stream cipher) | RFC 8439 §2.3–2.4 | **`16.17 cyc/B`** | **`234.45 MB/s`** |
 | **AEAD `ChaCha20-Poly1305`** (Encrypt-then-MAC Seal) | RFC 8439 §2.8 | **`16.88 cyc/B`** | **`224.54 MB/s`** |
 | **SHA-256** (64-round streaming hash) | FIPS 180-4 | **`18.67 cyc/B`** | **`203.07 MB/s`** |

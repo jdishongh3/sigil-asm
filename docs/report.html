@@ -90,33 +90,33 @@
     <h2>Hardware <code>lfence; rdtsc</code> Dudect Side-Channel Audit (Welch's |t| Statistic)</h2>
     <p class="desc">Log-scale comparison of Welch's |t| across 4,096–8,192 interleaved randomized trials. Values below |t| = 4.50 pass constant-time verification; the leaky early-exit control spikes to |t| = 1909.75.</p>
     <div class="svg-box">
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 280" role="img" aria-label="Dudect Welch t-statistic constant-time audit chart">
-        <rect x="0" y="0" width="1080" height="280" rx="8" fill="#090f1b"/>
-        <!-- Threshold line at x = 420 (log10(4.50) mapped cleanly) -->
-        <line x1="468" y1="26" x2="468" y2="232" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="6,4"/>
-        <text x="476" y="38" fill="#fbbf24" font-family="system-ui,sans-serif" font-size="11.5" font-weight="700">Dudect Leak Threshold (|t| = 4.50)</text>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 284" role="img" aria-label="Dudect Welch t-statistic constant-time audit chart">
+        <rect x="0" y="0" width="1120" height="284" rx="8" fill="#090f1b"/>
+        <!-- Threshold line placed at x = 575, well clear of PASS labels -->
+        <line x1="575" y1="24" x2="575" y2="244" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="6,4"/>
+        <text x="585" y="38" fill="#fbbf24" font-family="system-ui,sans-serif" font-size="11.5" font-weight="700">Dudect Leak Threshold (|t| = 4.50)</text>
 
         <!-- Row 1: Control -->
-        <text x="20" y="76" fill="#fda4af" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">[CTRL] unsafe_memeq (512B)</text>
-        <rect x="275" y="58" width="585" height="26" rx="6" fill="#be123c"/>
-        <text x="872" y="76" fill="#fda4af" font-family="ui-monospace,monospace" font-size="12" font-weight="700">|t| = 1909.75  (LEAK CONFIRMED)</text>
+        <text x="20" y="78" fill="#fda4af" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">[CTRL] unsafe_memeq (512B)</text>
+        <rect x="275" y="60" width="525" height="26" rx="6" fill="#be123c"/>
+        <text x="812" y="78" fill="#fda4af" font-family="ui-monospace,monospace" font-size="12" font-weight="700">|t| = 1909.75  (LEAK CONFIRMED)</text>
 
         <!-- Row 2: ct_memeq_32 -->
-        <text x="20" y="126" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">[CORE] ct_memeq_32 (0 jcc)</text>
-        <rect x="275" y="108" width="122" height="26" rx="6" fill="#059669"/>
-        <text x="408" y="126" fill="#6ee7b7" font-family="ui-monospace,monospace" font-size="12" font-weight="700">|t| = 1.82  (PASS)</text>
+        <text x="20" y="128" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">[CORE] ct_memeq_32 (0 jcc)</text>
+        <rect x="275" y="110" width="120" height="26" rx="6" fill="#059669"/>
+        <text x="407" y="128" fill="#6ee7b7" font-family="ui-monospace,monospace" font-size="12" font-weight="700">|t| = 1.82  (PASS)</text>
 
         <!-- Row 3: chacha20_block -->
-        <text x="20" y="176" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">[CORE] chacha20_block (ARX)</text>
-        <rect x="275" y="158" width="44" height="26" rx="6" fill="#059669"/>
-        <text x="330" y="176" fill="#6ee7b7" font-family="ui-monospace,monospace" font-size="12" font-weight="700">|t| = 0.37  (PASS)</text>
+        <text x="20" y="178" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">[CORE] chacha20_block (ARX)</text>
+        <rect x="275" y="160" width="46" height="26" rx="6" fill="#059669"/>
+        <text x="333" y="178" fill="#6ee7b7" font-family="ui-monospace,monospace" font-size="12" font-weight="700">|t| = 0.37  (PASS)</text>
 
         <!-- Row 4: poly1305_mac -->
-        <text x="20" y="226" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">[CORE] poly1305_mac (2^130-5)</text>
-        <rect x="275" y="208" width="112" height="26" rx="6" fill="#059669"/>
-        <text x="398" y="226" fill="#6ee7b7" font-family="ui-monospace,monospace" font-size="12" font-weight="700">|t| = 1.61  (PASS)</text>
+        <text x="20" y="228" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">[CORE] poly1305_mac (2^130-5)</text>
+        <rect x="275" y="210" width="110" height="26" rx="6" fill="#059669"/>
+        <text x="397" y="228" fill="#6ee7b7" font-family="ui-monospace,monospace" font-size="12" font-weight="700">|t| = 1.61  (PASS)</text>
 
-        <text x="20" y="262" fill="#94a3b8" font-family="system-ui,sans-serif" font-size="11.5">Axis scaled monotonically via log10(1 + |t|) so both sub-2.0 constant-time cores and the 1909.75 leaky control remain legible.</text>
+        <text x="20" y="266" fill="#94a3b8" font-family="system-ui,sans-serif" font-size="11.5">Axis scaled monotonically via log10(1 + |t|) so both sub-2.0 constant-time cores and the 1909.75 leaky control remain legible.</text>
       </svg>
     </div>
   </section>
