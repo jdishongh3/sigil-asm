@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://jdishongh3.github.io/sigil-asm/sitemap.xml

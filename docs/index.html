@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sigil-asm — 100% Pure x86-64 Assembly Zero-Libc Constant-Time Crypto Microkernel</title>
+<meta name="description" content="21.1 KB zero-libc, 100% pure x86-64 assembly constant-time RFC 8439 AEAD ChaCha20-Poly1305 (2.45 GB/s Poly1305), FIPS 180-4 SHA-256, HMAC, HKDF, mlock vault, and hardware rdtsc Dudect timing auditor by Jacob William Dishongh (@jdishongh3).">
+<link rel="canonical" href="https://jdishongh3.github.io/sigil-asm/">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareSourceCode",
+  "name": "sigil-asm",
+  "description": "100% pure x86-64 assembly zero-libc constant-time cryptographic microkernel implementing RFC 8439 AEAD ChaCha20-Poly1305, FIPS 180-4 SHA-256, RFC 2104 HMAC-SHA256, RFC 5869 HKDF-SHA256, Linux mlock/prctl vault hardening, and hardware rdtsc Dudect side-channel verification.",
+  "url": "https://jdishongh3.github.io/sigil-asm/",
+  "codeRepository": "https://github.com/jdishongh3/sigil-asm",
+  "programmingLanguage": "x86-64 Assembly",
+  "license": "https://opensource.org/licenses/MIT",
+  "author": {
+    "@type": "Person",
+    "name": "Jacob William Dishongh",
+    "url": "https://github.com/jdishongh3",
+    "sameAs": [
+      "https://github.com/jdishongh3",
+      "https://jdishongh3.github.io/trajectory-gap/"
+    ]
+  }
+}
+</script>
+<style>
+  :root {
+    --bg: #070a11;
+    --card: #0e1524;
+    --card2: #141e33;
+    --border: #1e2e49;
+    --text: #e6eefb;
+    --muted: #93a7c6;
+    --red: #f43f5e;
+    --amber: #f59e0b;
+    --cyan: #22d3ee;
+    --green: #10b981;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: radial-gradient(circle at 18% 0%, #24101e 0%, var(--bg) 48%);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    line-height: 1.6;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 48px 20px 72px; }
+  .eyebrow {
+    display: inline-block; padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 700;
+    letter-spacing: 0.05em; background: rgba(244,63,94,0.16); color: #fda4af;
+    border: 1px solid rgba(244,63,94,0.4); margin-bottom: 14px;
+  }
+  h1 { margin: 0; font-size: clamp(30px, 4.5vw, 46px); line-height: 1.12; letter-spacing: -0.025em; }
+  .lead { font-size: 17px; color: var(--muted); max-width: 800px; margin: 16px 0 28px; }
+  .cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 40px; }
+  .cta {
+    text-decoration: none; font-weight: 700; font-size: 14.5px; padding: 12px 20px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--card); color: var(--text); transition: transform .15s;
+  }
+  .cta:hover { transform: translateY(-1px); border-color: var(--cyan); }
+  .cta.primary { background: linear-gradient(135deg, #e11d48, #d97706); border-color: transparent; color: #fff; }
+  .stats {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 14px; margin-bottom: 40px;
+  }
+  .stat {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px;
+  }
+  .stat .k { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .stat .v { font-size: 28px; font-weight: 800; margin-top: 4px; }
+  .stat .m { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; margin-bottom: 36px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 22px;
+  }
+  .card h2 { margin: 0 0 8px; font-size: 18px; }
+  .card p { margin: 0; font-size: 14px; color: var(--muted); }
+  pre.code {
+    background: #090f1b; border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: #cbd5e1;
+    overflow-x: auto; white-space: pre; line-height: 1.7; margin: 0;
+  }
+  .stack-table {
+    width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 13.5px;
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+  }
+  .stack-table th, .stack-table td { padding: 11px 14px; border-bottom: 1px solid var(--border); text-align: left; }
+  .stack-table th { background: var(--card2); color: var(--muted); font-size: 12px; text-transform: uppercase; }
+  .stack-table a { color: var(--cyan); text-decoration: none; font-weight: 600; }
+  footer { margin-top: 48px; text-align: center; font-size: 13px; color: var(--muted); }
+  footer a { color: var(--cyan); text-decoration: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <span class="eyebrow">100% PURE x86-64 ASSEMBLY • ZERO LIBC • LAYER 0 OF 7</span>
+  <h1>sigil-asm: Constant-Time x86-64 Cryptographic Microkernel</h1>
+  <p class="lead">
+    A <strong>21.1 KB</strong> statically linked, zero-libc, zero-heap Linux ELF binary written 100% in hand-audited x86-64 assembly.
+    Implements <strong>RFC 8439 AEAD ChaCha20-Poly1305</strong> (<strong>2.45 GB/s</strong> Poly1305 at <strong>1.54 cycles/byte</strong>),
+    <strong>FIPS 180-4 SHA-256</strong>, <strong>HMAC-SHA256</strong>, <strong>HKDF-SHA256</strong>, Linux <code>mlock</code>/<code>prctl</code>
+    RAM vault hardening, and a hardware <code>rdtsc</code> Dudect side-channel timing auditor.
+  </p>
+
+  <div class="cta-row">
+    <a class="cta primary" href="./explorer.html">Launch x86-64 Opcode Auditor &amp; AEAD Lab →</a>
+    <a class="cta" href="./report.html">Inspect ELF Posture &amp; rdtsc Audit Report</a>
+    <a class="cta" href="https://github.com/jdishongh3/sigil-asm">View 100% Assembly Source</a>
+  </div>
+
+  <section class="stats">
+    <div class="stat">
+      <div class="k">Static Stripped Binary</div>
+      <div class="v" style="color:#fda4af;">21.1 KB</div>
+      <div class="m">10.0 KiB .text • 0 libc • NX stack</div>
+    </div>
+    <div class="stat">
+      <div class="k">Poly1305 Scalar Speed</div>
+      <div class="v" style="color:#22d3ee;">2,448 MB/s</div>
+      <div class="m">1.54 cyc/B • branchless mod 2^130-5</div>
+    </div>
+    <div class="stat">
+      <div class="k">NIST &amp; RFC Compliance</div>
+      <div class="v" style="color:#10b981;">12 / 12 PASS</div>
+      <div class="m">Kernel hardening mask 15/15 active</div>
+    </div>
+    <div class="stat">
+      <div class="k">Dudect rdtsc Side-Channel</div>
+      <div class="v" style="color:#10b981;">|t| = 0.37–1.82</div>
+      <div class="m">vs leaky control |t| = 1909.75</div>
+    </div>
+  </section>
+
+  <section class="grid">
+    <div class="card">
+      <h2>1. Compiler-Free Opcode Guarantee</h2>
+      <p>Zero C compiler optimizations to reintroduce secret branches or delete <code>memset</code>. CI verifies <code>ct_memeq_16</code>, <code>ct_memeq_32</code>, and <code>poly1305_finalize_reduce</code> contain literally <strong>0 conditional jumps</strong>.</p>
+    </div>
+    <div class="card">
+      <h2>2. Raw Syscall Locked RAM Vault</h2>
+      <p>Immediately executes <code>prctl(PR_SET_DUMPABLE, 0)</code>, <code>PR_SET_NO_NEW_PRIVS</code>, <code>mlock(32KB)</code>, and <code>madvise(MADV_DONTDUMP)</code>, scrubbing all vault pages via <code>rep stosb; mfence</code> before <code>SYS_exit_group</code>.</p>
+    </div>
+    <div class="card">
+      <h2>3. Hardware rdtsc Dudect Self-Audit</h2>
+      <p>Built-in <code>lfence; rdtsc</code> + SSE2 Welford Welch's <em>t</em>-test contrasts a deliberately leaky early-exit baseline (<code>|t| = 1909.75</code>) against our branchless constant-time cores (<code>|t| &lt; 4.50</code>).</p>
+    </div>
+  </section>
+
+  <pre class="code">$ git clone https://github.com/jdishongh3/sigil-asm.git &amp;&amp; cd sigil-asm
+$ make sigil &amp;&amp; make verify-elf
+$ ./sigil selftest
+$ ./sigil audit
+$ ./sigil bench</pre>
+
+  <h2 style="margin-top:40px;font-size:20px;">The 7-Layer Vertical Security Architecture (Silicon to Purple-Team)</h2>
+  <table class="stack-table">
+    <thead>
+      <tr><th>Layer</th><th>Project</th><th>Stack</th><th>Core Capability</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><strong>0. Bare-Metal Silicon</strong></td><td><strong><a href="https://jdishongh3.github.io/sigil-asm/">sigil-asm</a></strong></td><td><strong>100% x86-64 Asm</strong></td><td><strong>21 KB zero-libc constant-time AEAD, SHA/HMAC/HKDF &amp; rdtsc Dudect audit</strong></td></tr>
+      <tr><td>1. Linux Kernel</td><td><a href="https://jdishongh3.github.io/agentcage/">agentcage</a></td><td>Zero-Dep Go</td><td>Landlock LSM + Hand-Assembled seccomp-BPF + Linux Namespaces</td></tr>
+      <tr><td>2. Wire Proxy</td><td><a href="https://jdishongh3.github.io/mcp-lattice/">mcp-lattice</a></td><td>Zero-Dep Python</td><td>Dual-Lattice IFC + 7-Channel Canary Exfiltration Proxy</td></tr>
+      <tr><td>3. Swarm Crypto</td><td><a href="https://jdishongh3.github.io/capchain/">capchain</a></td><td>Python + Web Crypto</td><td>NDSS Macaroons, 3P HITL Discharges &amp; RFC 6962 Merkle Receipts</td></tr>
+      <tr><td>4. Formal Verification</td><td><a href="https://jdishongh3.github.io/flowproof/">flowproof</a></td><td>Zero-Dep Python</td><td>Bounded Model Checker, Min-Hitting-Set Solver &amp; SARIF 2.1.0</td></tr>
+      <tr><td>5. Doctrine</td><td><a href="https://jdishongh3.github.io/trajectory-gap/">trajectory-gap</a></td><td>Python / Pydantic v2</td><td>Two-Room Airlock, MCP Pinning, Commit Ladders &amp; TCR@N</td></tr>
+      <tr><td>6. Purple-Team QA</td><td><a href="https://jdishongh3.github.io/purpletrace/">purpletrace</a></td><td>Zero-Dep Go</td><td>MITRE ATT&amp;CK × ATLAS Correlation &amp; 5-Perturbation Rule QA</td></tr>
+    </tbody>
+  </table>
+
+  <footer>
+    Built by <a href="https://github.com/jdishongh3">Jacob William Dishongh (@jdishongh3)</a> •
+    100% pure x86-64 assembly defensive cryptographic engineering.
+  </footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  assemble-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble & statically link pure x86-64 binary (zero libc)
+        run: |
+          make clean
+          make sigil
+          file ./sigil
+      - name: Verify ELF security posture & constant-time opcodes
+        run: make verify-elf
+      - name: Run official NIST & IETF RFC self-test suite (12 vectors)
+        run: ./sigil selftest
+      - name: Run CLI end-to-end AEAD seal/open & 1-bit tamper rejection tests
+        run: |
+          KEY="808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+          NONCE="070000004041424344454647"
+          AAD="50515253c0c1c2c3c4c5c6c7"
+          SEALED=$(printf "Zero-libc x86-64 assembly AEAD vault test" | ./sigil seal "$KEY" "$NONCE" "$AAD")
+          CT="${SEALED%%:*}"
+          TAG="${SEALED##*:}"
+          OPENED=$(printf "%s" "$CT" | ./sigil open "$KEY" "$NONCE" "$AAD" "$TAG")
+          test "$OPENED" = "Zero-libc x86-64 assembly AEAD vault test"
+          echo "PASS: AEAD round-trip verified"
+          # Flip 1 hex nibble in tag and verify non-zero exit + zero plaintext emitted
+          BAD_TAG="ff${TAG:2}"
+          if printf "%s" "$CT" | ./sigil open "$KEY" "$NONCE" "$AAD" "$BAD_TAG" > /tmp/tamper.out; then
+            echo "FAIL: tampered tag was accepted!" && exit 1
+          fi
+          test ! -s /tmp/tamper.out
+          echo "PASS: 1-bit tag tamper rejected with 0 bytes emitted"
+      - name: Run hardware rdtsc side-channel timing audit & throughput benchmark
+        run: |
+          ./sigil audit
+          ./sigil bench

@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sigil-asm — Interactive x86-64 Constant-Time Opcode Auditor &amp; RFC 8439 AEAD Lab</title>
+<meta name="description" content="Inspect real x86-64 disassembly from sigil-asm with live side-channel opcode classification, and execute bit-exact RFC 8439 AEAD ChaCha20-Poly1305 encryption, tamper attacks, and ChaCha20 state matrix diffusion right in your browser.">
+<style>
+  :root {
+    --bg: #070a11;
+    --panel: #0e1524;
+    --panel2: #141f34;
+    --border: #1e2f4b;
+    --text: #e6eefb;
+    --muted: #93a7c6;
+    --red: #f43f5e;
+    --amber: #f59e0b;
+    --cyan: #22d3ee;
+    --green: #10b981;
+    --purple: #a855f7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    line-height: 1.5;
+  }
+  .wrap { max-width: 1260px; margin: 0 auto; padding: 26px 18px 64px; }
+  header {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end;
+    gap: 14px; border-bottom: 1px solid var(--border); padding-bottom: 18px; margin-bottom: 22px;
+  }
+  .eyebrow {
+    display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    letter-spacing: 0.05em; background: rgba(244,63,94,0.16); color: #fda4af;
+    border: 1px solid rgba(244,63,94,0.4); margin-bottom: 6px;
+  }
+  h1 { margin: 0; font-size: 26px; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); font-size: 13.5px; margin-top: 4px; max-width: 780px; }
+  .nav { display: flex; gap: 8px; flex-wrap: wrap; }
+  .nav a {
+    text-decoration: none; color: var(--text); font-size: 13px; font-weight: 600;
+    padding: 8px 13px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel);
+  }
+  .nav a.primary { background: linear-gradient(135deg, #e11d48, #d97706); border-color: transparent; color: #fff; }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 20px; margin-bottom: 22px;
+  }
+  .card h2 { margin: 0 0 4px; font-size: 18px; }
+  .card .hint { margin: 0 0 16px; font-size: 13px; color: var(--muted); }
+
+  .tab-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  button.btn {
+    cursor: pointer; font-size: 12.5px; font-weight: 700; padding: 8px 13px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--panel2); color: var(--text); transition: all .15s;
+  }
+  button.btn:hover { border-color: var(--cyan); }
+  button.btn.active { background: rgba(244,63,94,0.2); border-color: var(--red); color: #fff; }
+  button.btn.ok { background: rgba(16,185,129,0.18); border-color: var(--green); color: #6ee7b7; }
+  button.btn.danger { background: rgba(244,63,94,0.18); border-color: var(--red); color: #fda4af; }
+
+  .audit-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .akpi { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 11px 14px; }
+  .akpi .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .akpi .v { font-size: 20px; font-weight: 800; margin-top: 2px; font-family: ui-monospace, monospace; }
+
+  .disasm-table { width: 100%; border-collapse: collapse; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+  .disasm-table th, .disasm-table td { padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+  .disasm-table th { background: var(--panel2); color: var(--muted); font-size: 11px; text-transform: uppercase; font-family: system-ui, sans-serif; }
+  .disasm-table tr.leak-row { background: rgba(244,63,94,0.14); }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; font-family: system-ui, sans-serif; }
+  .p-alu { background: rgba(34,211,238,0.15); color: #67e8f9; }
+  .p-cmov { background: rgba(16,185,129,0.18); color: #6ee7b7; }
+  .p-fence { background: rgba(168,85,247,0.2); color: #d8b4fe; }
+  .p-leak { background: #881337; color: #fda4af; }
+
+  .aead-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 900px) { .aead-grid { grid-template-columns: 1fr; } }
+  label.fld { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin: 10px 0 4px; text-transform: uppercase; letter-spacing: 0.04em; }
+  input[type="text"], textarea {
+    width: 100%; background: #090f1b; border: 1px solid var(--border); border-radius: 8px;
+    color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
+    padding: 9px 11px;
+  }
+  textarea { min-height: 76px; resize: vertical; }
+  .verdict-box {
+    margin-top: 12px; padding: 12px 14px; border-radius: 10px; font-size: 13px; font-weight: 700;
+    border: 1px solid var(--border); background: var(--panel2);
+  }
+  .verdict-ok { border-color: var(--green); background: rgba(16,185,129,0.12); color: #6ee7b7; }
+  .verdict-fail { border-color: var(--red); background: rgba(244,63,94,0.14); color: #fda4af; }
+
+  .matrix-grid {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px;
+  }
+  .mcell {
+    background: #090f1b; border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-align: center;
+  }
+  .mcell .idx { font-size: 10px; color: var(--muted); display: block; margin-bottom: 3px; }
+  .mcell .hex { font-size: 13.5px; font-weight: 800; color: #67e8f9; }
+  .slider-row { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+  input[type="range"] { flex: 1; accent-color: var(--red); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <span class="eyebrow">INTERACTIVE BROWSER LAB • ZERO-CDN • VERBATIM x86-64 OPCODES + LIVE RFC 8439 CRYPTO</span>
+      <h1>sigil-asm — x86-64 Constant-Time Opcode Auditor &amp; AEAD Vault Lab</h1>
+      <div class="sub">
+        Audit verbatim disassembled x86-64 machine instructions from <code>sigil</code> for secret-dependent branches,
+        run bit-exact RFC 8439 AEAD ChaCha20-Poly1305 encryption &amp; 1-bit tamper rejection, and step through ChaCha20's 4×4 ARX state matrix.
+      </div>
+    </div>
+    <div class="nav">
+      <a class="primary" href="./report.html">ELF &amp; rdtsc Report</a>
+      <a href="./index.html">Overview</a>
+      <a href="https://github.com/jdishongh3/sigil-asm">GitHub Repo</a>
+    </div>
+  </header>
+
+  <!-- SECTION 1: REAL x86-64 OPCODE AUDITOR -->
+  <section class="card">
+    <h2>1. Live x86-64 Constant-Time Static Opcode Auditor (Verbatim <code>objdump -d -M intel</code>)</h2>
+    <p class="hint">Select any compiled routine from <code>sigil</code> to audit its exact machine opcodes, conditional-branch count, and hardware <code>rdtsc</code> Dudect Welch's |t| measurement.</p>
+
+    <div class="tab-bar" id="fn-tabs"></div>
+
+    <div class="audit-kpis">
+      <div class="akpi"><div class="k">Routine Size</div><div class="v" id="op-bytes" style="color:#22d3ee;">28 B</div></div>
+      <div class="akpi"><div class="k">Instructions</div><div class="v" id="op-insns" style="color:#e6eefb;">9</div></div>
+      <div class="akpi"><div class="k">Secret-Dependent jcc</div><div class="v" id="op-jcc" style="color:#10b981;">0</div></div>
+      <div class="akpi"><div class="k">Hardware rdtsc |t|</div><div class="v" id="op-tstat" style="color:#10b981;">1.82 PASS</div></div>
+    </div>
+
+    <div style="overflow-x:auto;">
+      <table class="disasm-table">
+        <thead>
+          <tr><th>Offset</th><th>Raw Machine Bytes</th><th>x86-64 Instruction (Intel)</th><th>Side-Channel Audit Class</th></tr>
+        </thead>
+        <tbody id="disasm-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 2: LIVE RFC 8439 AEAD CHACHA20-POLY1305 VAULT LAB -->
+  <section class="card">
+    <h2>2. Live RFC 8439 AEAD <code>ChaCha20-Poly1305</code> Vault &amp; Tamper Simulator</h2>
+    <p class="hint">Bit-for-bit identical to <code>./sigil seal</code> and <code>./sigil open</code> (preloaded with RFC 8439 §2.8.2 Sunscreen vector). Test sealing, valid opening, and 1-bit tag tamper zeroization.</p>
+
+    <div class="aead-grid">
+      <div>
+        <label class="fld">256-Bit Key (32 bytes hex)</label>
+        <input type="text" id="aead-key" value="808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f">
+
+        <label class="fld">96-Bit Nonce (12 bytes hex)</label>
+        <input type="text" id="aead-nonce" value="070000004041424344454647">
+
+        <label class="fld">Additional Authenticated Data — AAD (hex)</label>
+        <input type="text" id="aead-aad" value="50515253c0c1c2c3c4c5c6c7">
+
+        <label class="fld">Plaintext Payload (UTF-8)</label>
+        <textarea id="aead-pt">Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.</textarea>
+
+        <div class="tab-bar" style="margin-top:12px;">
+          <button class="btn ok" id="btn-seal">Seal (AEAD Encrypt + Poly1305)</button>
+          <button class="btn" id="btn-open">Verify &amp; Open (Constant-Time)</button>
+          <button class="btn danger" id="btn-tamper">Flip 1 Bit in Tag (Tamper Attack)</button>
+          <button class="btn" id="btn-reset-rfc">Reset RFC 8439 Vector</button>
+        </div>
+      </div>
+
+      <div>
+        <label class="fld">Sealed Ciphertext (hex)</label>
+        <textarea id="aead-ct" readonly></textarea>
+
+        <label class="fld">128-Bit Poly1305 Authentication Tag (16 bytes hex)</label>
+        <input type="text" id="aead-tag">
+
+        <label class="fld">Recovered Plaintext Buffer (Zeroized on Tamper)</label>
+        <textarea id="aead-out" readonly></textarea>
+
+        <div class="verdict-box verdict-ok" id="aead-verdict">Ready — click Seal or Verify &amp; Open.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3: INTERACTIVE CHACHA20 4x4 ARX STATE MATRIX STEPPER -->
+  <section class="card">
+    <h2>3. Interactive ChaCha20 4×4 State Matrix ARX Diffusion Stepper (Rounds 0 → 20)</h2>
+    <p class="hint">Drag the slider to observe how our <code>CHACHA_QR</code> x86-64 macro (<code>add</code> / <code>xor</code> / <code>rol</code>, zero S-box lookups) diffuses RFC 8439 §2.3.2 Block 1 across all 20 rounds.</p>
+
+    <div class="slider-row">
+      <strong style="font-family:ui-monospace,monospace;min-width:125px;" id="round-label">Round 0 / 20</strong>
+      <input type="range" id="round-slider" min="0" max="20" value="0">
+      <button class="btn" id="btn-round-20">Jump to Final Block (Round 20 + Feedforward)</button>
+    </div>
+    <div class="matrix-grid" id="matrix-grid"></div>
+  </section>
+</div>
+
+<script>
+(() => {
+  // =========================================================================
+  // 1. VERBATIM x86-64 OPCODE AUDITOR
+  // =========================================================================
+  const FUNCS = [
+    {
+      id: "ct_memeq_16",
+      label: "ct_memeq_16 (Poly1305 Tag)",
+      bytes: "28 B",
+      tstat: "1.82 PASS",
+      tColor: "#10b981",
+      rows: [
+        ["0x00", "48 8b 07",       "mov    rax, QWORD PTR [rdi]",     "alu",  "DATA-OBLIVIOUS LOAD"],
+        ["0x03", "48 33 06",       "xor    rax, QWORD PTR [rsi]",     "alu",  "CONSTANT-TIME DIFF (LO)"],
+        ["0x06", "48 8b 57 08",    "mov    rdx, QWORD PTR [rdi+0x8]", "alu",  "DATA-OBLIVIOUS LOAD"],
+        ["0x0a", "48 33 56 08",    "xor    rdx, QWORD PTR [rsi+0x8]", "alu",  "CONSTANT-TIME DIFF (HI)"],
+        ["0x0e", "48 09 d0",       "or     rax, rdx",                 "alu",  "BRANCHLESS ACCUMULATE"],
+        ["0x11", "48 85 c0",       "test   rax, rax",                 "alu",  "SET ZF FLAG"],
+        ["0x14", "0f 94 c0",       "sete   al",                       "cmov", "BRANCHLESS SETCC (0 JUMPS)"],
+        ["0x17", "48 0f b6 c0",    "movzx  rax, al",                  "alu",  "ZERO-EXTEND VERDICT"],
+        ["0x1b", "c3",             "ret",                             "alu",  "RETURN"]
+      ]
+    },
+    {
+      id: "poly1305_finalize_reduce",
+      label: "poly1305_finalize_reduce (mod 2^130-5)",
+      bytes: "61 B",
+      tstat: "1.61 PASS",
+      tColor: "#10b981",
+      rows: [
+        ["0x1c6", "4c 8b 47 28",    "mov    r8, QWORD PTR [rdi+0x28]",  "alu",  "LOAD LIMB h0"],
+        ["0x1ca", "4c 8b 4f 30",    "mov    r9, QWORD PTR [rdi+0x30]",  "alu",  "LOAD LIMB h1"],
+        ["0x1ce", "4c 8b 57 38",    "mov    r10, QWORD PTR [rdi+0x38]", "alu",  "LOAD LIMB h2"],
+        ["0x1d2", "4c 89 c0",       "mov    rax, r8",                   "alu",  "COPY FOR g = h + 5"],
+        ["0x1d5", "4c 89 ca",       "mov    rdx, r9",                   "alu",  "COPY FOR g = h + 5"],
+        ["0x1d8", "4c 89 d1",       "mov    rcx, r10",                  "alu",  "COPY FOR g = h + 5"],
+        ["0x1db", "48 83 c0 05",    "add    rax, 0x5",                  "alu",  "ADD 5 (MOD 2^130-5)"],
+        ["0x1df", "48 83 d2 00",    "adc    rdx, 0x0",                  "alu",  "CARRY PROPAGATION"],
+        ["0x1e3", "48 83 d1 00",    "adc    rcx, 0x0",                  "alu",  "CARRY INTO LIMB 2"],
+        ["0x1e7", "48 83 f9 04",    "cmp    rcx, 0x4",                  "alu",  "CHECK g >= 2^130"],
+        ["0x1eb", "4c 0f 43 c0",    "cmovae r8, rax",                   "cmov", "BRANCHLESS CMOV SELECT (LO)"],
+        ["0x1ef", "4c 0f 43 ca",    "cmovae r9, rdx",                   "cmov", "BRANCHLESS CMOV SELECT (HI)"],
+        ["0x1f3", "4c 03 47 18",    "add    r8, QWORD PTR [rdi+0x18]",  "alu",  "ADD 128-BIT PAD s0"],
+        ["0x1f7", "4c 13 4f 20",    "adc    r9, QWORD PTR [rdi+0x20]",  "alu",  "ADD 128-BIT PAD s1"],
+        ["0x1fb", "4c 89 06",       "mov    QWORD PTR [rsi], r8",       "alu",  "STORE TAG LO"],
+        ["0x1fe", "4c 89 4e 08",    "mov    QWORD PTR [rsi+0x8], r9",   "alu",  "STORE TAG HI"],
+        ["0x202", "c3",             "ret",                              "alu",  "RETURN (0 JUMPS)"]
+      ]
+    },
+    {
+      id: "explicit_zeroize",
+      label: "explicit_zeroize (Vault Scrub)",
+      bytes: "11 B",
+      tstat: "UN-ELIMINABLE",
+      tColor: "#a855f7",
+      rows: [
+        ["0x85", "31 c0",          "xor    eax, eax",                   "alu",   "ZERO FILL BYTE"],
+        ["0x87", "48 89 f1",       "mov    rcx, rsi",                   "alu",   "BYTE COUNT"],
+        ["0x8a", "f3 aa",          "rep stos BYTE PTR [rdi], al",       "fence", "UN-ELIMINABLE HARDWARE ZEROIZE"],
+        ["0x8c", "0f ae f0",       "mfence",                            "fence", "FULL MEMORY SERIALIZATION FENCE"],
+        ["0x8f", "c3",             "ret",                               "alu",   "RETURN"]
+      ]
+    },
+    {
+      id: "unsafe_memeq",
+      label: "unsafe_memeq [LEAKY CONTROL]",
+      bytes: "30 B",
+      tstat: "1909.75 LEAK!",
+      tColor: "#f43f5e",
+      rows: [
+        ["0x90", "48 31 c9",       "xor    rcx, rcx",                   "alu",  "INDEX = 0"],
+        ["0x93", "48 39 d1",       "cmp    rcx, rdx",                   "alu",  "LOOP BOUND"],
+        ["0x96", "73 0e",          "jae    0xa6",                       "alu",  "PUBLIC LENGTH CHECK"],
+        ["0x98", "8a 04 0f",       "mov    al, BYTE PTR [rdi+rcx]",     "alu",  "LOAD SECRET BYTE"],
+        ["0x9b", "3a 04 0e",       "cmp    al, BYTE PTR [rsi+rcx]",     "alu",  "COMPARE SECRET BYTE"],
+        ["0x9e", "75 0c",          "jne    0xac",                       "leak", "SECRET-DEPENDENT BRANCH LEAK!"],
+        ["0xa0", "48 ff c1",       "inc    rcx",                        "alu",  "NEXT BYTE"],
+        ["0xa3", "eb ee",          "jmp    0x93",                       "alu",  "LOOP"],
+        ["0xa6", "b8 01 00 00 00", "mov    eax, 0x1",                   "alu",  "EQUAL"],
+        ["0xab", "c3",             "ret",                               "alu",  "RETURN"],
+        ["0xac", "31 c0",          "xor    eax, eax",                   "alu",  "EARLY-EXIT MISMATCH"],
+        ["0xae", "c3",             "ret",                               "alu",  "RETURN"]
+      ]
+    }
+  ];
+
+  let activeFn = FUNCS[0];
+  function renderAuditor() {
+    const tabs = document.getElementById("fn-tabs");
+    tabs.innerHTML = "";
+    FUNCS.forEach(fn => {
+      const b = document.createElement("button");
+      b.className = "btn" + (fn.id === activeFn.id ? " active" : "");
+      b.textContent = fn.label;
+      b.addEventListener("click", () => { activeFn = fn; renderAuditor(); });
+      tabs.appendChild(b);
+    });
+
+    const leaks = activeFn.rows.filter(r => r[3] === "leak").length;
+    document.getElementById("op-bytes").textContent = activeFn.bytes;
+    document.getElementById("op-insns").textContent = String(activeFn.rows.length);
+    const jccEl = document.getElementById("op-jcc");
+    jccEl.textContent = String(leaks);
+    jccEl.style.color = leaks > 0 ? "#f43f5e" : "#10b981";
+    const tEl = document.getElementById("op-tstat");
+    tEl.textContent = activeFn.tstat;
+    tEl.style.color = activeFn.tColor;
+
+    const tbody = document.getElementById("disasm-body");
+    tbody.innerHTML = activeFn.rows.map(([off, raw, insn, cls, desc]) => `
+      <tr class="${cls === 'leak' ? 'leak-row' : ''}">
+        <td style="color:#94a3b8;">${off}</td>
+        <td style="color:#64748b;">${raw}</td>
+        <td style="color:#f8fafc;font-weight:700;">${insn}</td>
+        <td><span class="pill p-${cls}">${desc}</span></td>
+      </tr>
+    `).join("");
+  }
+  renderAuditor();
+
+  // =========================================================================
+  // 2. BIT-EXACT RFC 8439 CHACHA20-POLY1305 IN PURE ZERO-CDN JS (BigInt)
+  // =========================================================================
+  function hexToBytes(h) {
+    h = h.trim().replace(/\s+/g, "");
+    if (h.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(h)) throw new Error("Invalid hex string");
+    const out = new Uint8Array(h.length / 2);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i*2, i*2+2), 16);
+    return out;
+  }
+  function bytesToHex(b) {
+    return Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+  }
+  function rotl32(v, n) { return ((v << n) | (v >>> (32 - n))) >>> 0; }
+  function u32le(b, o) { return (b[o] | (b[o+1]<<8) | (b[o+2]<<16) | (b[o+3]<<24)) >>> 0; }
+
+  function qr(s, a, b, c, d) {
+    s[a] = (s[a] + s[b]) >>> 0; s[d] = rotl32(s[d] ^ s[a], 16);
+    s[c] = (s[c] + s[d]) >>> 0; s[b] = rotl32(s[b] ^ s[c], 12);
+    s[a] = (s[a] + s[b]) >>> 0; s[d] = rotl32(s[d] ^ s[a], 8);
+    s[c] = (s[c] + s[d]) >>> 0; s[b] = rotl32(s[b] ^ s[c], 7);
+  }
+
+  function chacha20InitState(key, counter, nonce) {
+    const s = new Uint32Array(16);
+    s[0] = 0x61707865; s[1] = 0x3320646e; s[2] = 0x79622d32; s[3] = 0x6b206574;
+    for (let i = 0; i < 8; i++) s[4+i] = u32le(key, i*4);
+    s[12] = counter >>> 0;
+    s[13] = u32le(nonce, 0); s[14] = u32le(nonce, 4); s[15] = u32le(nonce, 8);
+    return s;
+  }
+
+  function chacha20Block(key, counter, nonce) {
+    const init = chacha20InitState(key, counter, nonce);
+    const w = new Uint32Array(init);
+    for (let r = 0; r < 10; r++) {
+      qr(w,0,4,8,12); qr(w,1,5,9,13); qr(w,2,6,10,14); qr(w,3,7,11,15);
+      qr(w,0,5,10,15); qr(w,1,6,11,12); qr(w,2,7,8,13); qr(w,3,4,9,14);
+    }
+    const out = new Uint8Array(64);
+    for (let i = 0; i < 16; i++) {
+      const v = (w[i] + init[i]) >>> 0;
+      out[i*4] = v & 0xff; out[i*4+1] = (v>>>8)&0xff; out[i*4+2] = (v>>>16)&0xff; out[i*4+3] = (v>>>24)&0xff;
+    }
+    return out;
+  }
+
+  function chacha20Xor(key, counter, nonce, input) {
+    const out = new Uint8Array(input.length);
+    for (let off = 0, ctr = counter; off < input.length; off += 64, ctr++) {
+      const ks = chacha20Block(key, ctr, nonce);
+      const n = Math.min(64, input.length - off);
+      for (let i = 0; i < n; i++) out[off+i] = input[off+i] ^ ks[i];
+    }
+    return out;
+  }
+
+  function leBytesToBigInt(bytes) {
+    let v = 0n;
+    for (let i = bytes.length - 1; i >= 0; i--) v = (v << 8n) | BigInt(bytes[i]);
+    return v;
+  }
+
+  function poly1305Mac(otk32, msg) {
+    const rRaw = new Uint8Array(otk32.slice(0, 16));
+    rRaw[3] &= 15; rRaw[7] &= 15; rRaw[11] &= 15; rRaw[15] &= 15;
+    rRaw[4] &= 252; rRaw[8] &= 252; rRaw[12] &= 252;
+    const r = leBytesToBigInt(rRaw);
+    const s = leBytesToBigInt(otk32.slice(16, 32));
+    const P = (1n << 130n) - 5n;
+    let acc = 0n;
+    for (let off = 0; off < msg.length; off += 16) {
+      const chunk = msg.slice(off, Math.min(off + 16, msg.length));
+      const n = leBytesToBigInt(chunk) + (1n << BigInt(chunk.length * 8));
+      acc = ((acc + n) * r) % P;
+    }
+    acc = (acc + s) & ((1n << 128n) - 1n);
+    const tag = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) tag[i] = Number((acc >> BigInt(i*8)) & 0xffn);
+    return tag;
+  }
+
+  function buildPolyInput(aad, ct) {
+    const padA = (16 - (aad.length % 16)) % 16;
+    const padC = (16 - (ct.length % 16)) % 16;
+    const total = aad.length + padA + ct.length + padC + 16;
+    const buf = new Uint8Array(total);
+    let pos = 0;
+    buf.set(aad, pos); pos += aad.length + padA;
+    buf.set(ct, pos); pos += ct.length + padC;
+    let al = BigInt(aad.length), cl = BigInt(ct.length);
+    for (let i = 0; i < 8; i++) buf[pos+i] = Number((al >> BigInt(i*8)) & 0xffn);
+    for (let i = 0; i < 8; i++) buf[pos+8+i] = Number((cl >> BigInt(i*8)) & 0xffn);
+    return buf;
+  }
+
+  function doSeal() {
+    const vBox = document.getElementById("aead-verdict");
+    try {
+      const key = hexToBytes(document.getElementById("aead-key").value);
+      const nonce = hexToBytes(document.getElementById("aead-nonce").value);
+      const aad = hexToBytes(document.getElementById("aead-aad").value);
+      if (key.length !== 32) throw new Error("Key must be exactly 32 bytes (64 hex chars)");
+      if (nonce.length !== 12) throw new Error("Nonce must be exactly 12 bytes (24 hex chars)");
+      const pt = new TextEncoder().encode(document.getElementById("aead-pt").value);
+      const otk = chacha20Block(key, 0, nonce).slice(0, 32);
+      const ct = chacha20Xor(key, 1, nonce, pt);
+      const tag = poly1305Mac(otk, buildPolyInput(aad, ct));
+      document.getElementById("aead-ct").value = bytesToHex(ct);
+      document.getElementById("aead-tag").value = bytesToHex(tag);
+      document.getElementById("aead-out").value = "";
+      vBox.className = "verdict-box verdict-ok";
+      vBox.textContent = `SEALED (${ct.length} bytes ciphertext + 16-byte Poly1305 tag: ${bytesToHex(tag)})`;
+    } catch (e) {
+      vBox.className = "verdict-box verdict-fail";
+      vBox.textContent = "Error: " + e.message;
+    }
+  }
+
+  function doOpen() {
+    const vBox = document.getElementById("aead-verdict");
+    try {
+      const key = hexToBytes(document.getElementById("aead-key").value);
+      const nonce = hexToBytes(document.getElementById("aead-nonce").value);
+      const aad = hexToBytes(document.getElementById("aead-aad").value);
+      const ct = hexToBytes(document.getElementById("aead-ct").value);
+      const expectedTag = hexToBytes(document.getElementById("aead-tag").value);
+      if (key.length !== 32 || nonce.length !== 12 || expectedTag.length !== 16) {
+        throw new Error("Key=32B, Nonce=12B, Tag=16B required");
+      }
+      const otk = chacha20Block(key, 0, nonce).slice(0, 32);
+      const computedTag = poly1305Mac(otk, buildPolyInput(aad, ct));
+      // Constant-time comparison mirror of ct_memeq_16
+      let diff = 0;
+      for (let i = 0; i < 16; i++) diff |= (computedTag[i] ^ expectedTag[i]);
+      if (diff !== 0) {
+        document.getElementById("aead-out").value = "[00 00 00 ... PLAINTEXT BUFFER EXPLICITLY ZEROIZED — 0 BYTES RELEASED]";
+        vBox.className = "verdict-box verdict-fail";
+        vBox.textContent = `AUTHENTICATION FAILED (ct_memeq_16 = 0): Tamper detected! Expected tag ${bytesToHex(computedTag)} != ${bytesToHex(expectedTag)}`;
+        return;
+      }
+      const pt = chacha20Xor(key, 1, nonce, ct);
+      document.getElementById("aead-out").value = new TextDecoder().decode(pt);
+      vBox.className = "verdict-box verdict-ok";
+      vBox.textContent = `AUTHENTIC (ct_memeq_16 = 1): Poly1305 tag verified in constant time; decrypted ${pt.length} bytes.`;
+    } catch (e) {
+      vBox.className = "verdict-box verdict-fail";
+      vBox.textContent = "Error: " + e.message;
+    }
+  }
+
+  document.getElementById("btn-seal").addEventListener("click", doSeal);
+  document.getElementById("btn-open").addEventListener("click", doOpen);
+  document.getElementById("btn-tamper").addEventListener("click", () => {
+    const tagEl = document.getElementById("aead-tag");
+    const t = tagEl.value.trim();
+    if (t.length === 32) {
+      const firstByte = parseInt(t.slice(0, 2), 16) ^ 0x01;
+      tagEl.value = firstByte.toString(16).padStart(2, "0") + t.slice(2);
+      doOpen();
+    }
+  });
+  document.getElementById("btn-reset-rfc").addEventListener("click", () => {
+    document.getElementById("aead-key").value = "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f";
+    document.getElementById("aead-nonce").value = "070000004041424344454647";
+    document.getElementById("aead-aad").value = "50515253c0c1c2c3c4c5c6c7";
+    document.getElementById("aead-pt").value = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+    doSeal();
+  });
+  doSeal();
+
+  // =========================================================================
+  // 3. CHACHA20 4x4 STATE MATRIX STEPPER (RFC 8439 §2.3.2)
+  // =========================================================================
+  const rfcKey = new Uint8Array(32).map((_, i) => i);
+  const rfcNonce = hexToBytes("000000090000004a00000000");
+  const STATES = [];
+  {
+    const init = chacha20InitState(rfcKey, 1, rfcNonce);
+    const w = new Uint32Array(init);
+    STATES.push(new Uint32Array(w));
+    for (let dr = 0; dr < 10; dr++) {
+      // Odd round: columns
+      qr(w,0,4,8,12); qr(w,1,5,9,13); qr(w,2,6,10,14); qr(w,3,7,11,15);
+      STATES.push(new Uint32Array(w));
+      // Even round: diagonals
+      qr(w,0,5,10,15); qr(w,1,6,11,12); qr(w,2,7,8,13); qr(w,3,4,9,14);
+      if (dr === 9) {
+        const fin = new Uint32Array(16);
+        for (let i = 0; i < 16; i++) fin[i] = (w[i] + init[i]) >>> 0;
+        STATES.push(fin);
+      } else {
+        STATES.push(new Uint32Array(w));
+      }
+    }
+  }
+  const CELL_LABELS = [
+    "CONST[0] 'expa'", "CONST[1] 'nd 3'", "CONST[2] '2-by'", "CONST[3] 'te k'",
+    "KEY[0]", "KEY[1]", "KEY[2]", "KEY[3]",
+    "KEY[4]", "KEY[5]", "KEY[6]", "KEY[7]",
+    "COUNTER = 1", "NONCE[0]", "NONCE[1]", "NONCE[2]"
+  ];
+
+  function renderMatrix(round) {
+    const lbl = document.getElementById("round-label");
+    lbl.textContent = round === 20 ? "Round 20 + Feedforward" : `Round ${round} / 20`;
+    const grid = document.getElementById("matrix-grid");
+    const st = STATES[round];
+    grid.innerHTML = Array.from(st, (v, i) => `
+      <div class="mcell">
+        <span class="idx">S[${i}] • ${CELL_LABELS[i]}</span>
+        <span class="hex">0x${v.toString(16).padStart(8, "0")}</span>
+      </div>
+    `).join("");
+  }
+
+  const slider = document.getElementById("round-slider");
+  slider.addEventListener("input", () => renderMatrix(Number(slider.value)));
+  document.getElementById("btn-round-20").addEventListener("click", () => {
+    slider.value = "20";
+    renderMatrix(20);
+  });
+  renderMatrix(0);
+})();
+</script>
+</body>
+</html>

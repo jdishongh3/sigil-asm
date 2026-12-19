@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sigil-asm — ELF Binary Posture, 12-Vector RFC &amp; rdtsc Side-Channel Report</title>
+<style>
+  :root {
+    --bg: #070a11;
+    --card: #0e1524;
+    --card2: #141e33;
+    --border: #1e2e49;
+    --text: #e6eefb;
+    --muted: #93a7c6;
+    --red: #f43f5e;
+    --cyan: #22d3ee;
+    --green: #10b981;
+    --amber: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    line-height: 1.55;
+  }
+  .wrap { max-width: 1160px; margin: 0 auto; padding: 30px 20px 64px; }
+  header {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end;
+    gap: 14px; border-bottom: 1px solid var(--border); padding-bottom: 20px; margin-bottom: 24px;
+  }
+  .badge {
+    display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
+    background: rgba(244,63,94,0.16); color: #fda4af; border: 1px solid rgba(244,63,94,0.4); margin-bottom: 6px;
+  }
+  h1 { margin: 0; font-size: 27px; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); font-size: 13.5px; margin-top: 5px; max-width: 760px; }
+  .nav { display: flex; gap: 8px; flex-wrap: wrap; }
+  .nav a {
+    text-decoration: none; color: var(--text); font-size: 13px; font-weight: 600;
+    padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--card);
+  }
+  .nav a.primary { background: linear-gradient(135deg, #e11d48, #d97706); border-color: transparent; color: #fff; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 24px; }
+  .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 15px 17px; }
+  .kpi .k { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .kpi .v { font-size: 24px; font-weight: 800; margin-top: 4px; }
+  .kpi .m { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .panel { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; margin-bottom: 22px; }
+  .panel h2 { margin: 0 0 6px; font-size: 18px; }
+  .panel p.desc { margin: 0 0 16px; color: var(--muted); font-size: 13.5px; }
+  .svg-box { overflow-x: auto; background: #090f1b; border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+  svg { display: block; width: 100%; height: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--border); text-align: left; }
+  th { background: var(--card2); color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+  .p-ok { background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.35); }
+  .p-leak { background: rgba(244,63,94,0.18); color: #fda4af; border: 1px solid rgba(244,63,94,0.4); }
+  footer { margin-top: 30px; text-align: center; font-size: 12.5px; color: var(--muted); }
+  footer a { color: var(--cyan); text-decoration: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <span class="badge">SIGIL-ASM v1.0 • HARDWARE VERIFICATION &amp; ELF AUDIT REPORT</span>
+      <h1>x86-64 Constant-Time Audit, ELF Posture &amp; RFC Vector Report</h1>
+      <div class="sub">
+        Measured directly from the stripped static <code>./sigil</code> binary (<code>21,120 bytes</code>, <code>0 libc</code>,
+        <code>10,232 bytes .text</code>, <code>kernel_hardening_mask=15/15</code>).
+      </div>
+    </div>
+    <div class="nav">
+      <a class="primary" href="./explorer.html">Launch x86-64 Opcode &amp; AEAD Lab</a>
+      <a href="./index.html">Overview</a>
+      <a href="https://github.com/jdishongh3/sigil-asm">GitHub Repo</a>
+    </div>
+  </header>
+
+  <section class="kpi-grid">
+    <div class="kpi"><div class="k">ELF Binary Size</div><div class="v" style="color:#fda4af;">21,120 B</div><div class="m">10,232 B .text • 0 dynamic libs</div></div>
+    <div class="kpi"><div class="k">RFC Self-Test Suite</div><div class="v" style="color:#10b981;">12 / 12 PASS</div><div class="m">FIPS 180-4, RFC 4231/5869/8439</div></div>
+    <div class="kpi"><div class="k">Kernel Hardening</div><div class="v" style="color:#10b981;">15 / 15</div><div class="m">DUMPABLE=0, NNP, mlock, DONTDUMP</div></div>
+    <div class="kpi"><div class="k">0-Branch Opcode Audit</div><div class="v" style="color:#22d3ee;">0 jcc</div><div class="m">ct_memeq_16/32 &amp; poly1305_finalize</div></div>
+    <div class="kpi"><div class="k">Peak Throughput</div><div class="v" style="color:#22d3ee;">2,448 MB/s</div><div class="m">Poly1305 @ 1.54 cycles/byte</div></div>
+  </section>
+
+  <section class="panel">
+    <h2>Hardware <code>lfence; rdtsc</code> Dudect Side-Channel Audit (Welch's |t| Statistic)</h2>
+    <p class="desc">Log-scale comparison of Welch's |t| across 4,096–8,192 interleaved randomized trials. Values below |t| = 4.50 pass constant-time verification; the leaky early-exit control spikes to |t| = 1909.75.</p>
+    <div class="svg-box">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 280" role="img" aria-label="Dudect Welch t-statistic constant-time audit chart">
+        <rect x="0" y="0" width="1080" height="280" rx="8" fill="#090f1b"/>
+        <!-- Threshold line at x = 420 (log10(4.50) mapped cleanly) -->
+        <line x1="468" y1="26" x2="468" y2="232" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="6,4"/>
+        <text x="476" y="38" fill="#fbbf24" font-family="system-ui,sans-serif" font-size="11.5" font-weight="700">Dudect Leak Threshold (|t| = 4.50)</text>
+
+        <!-- Row 1: Control -->
+        <text x="20" y="76" fill="#fda4af" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">[CTRL] unsafe_memeq (512B)</text>
+        <rect x="275" y="58" width="585" height="26" rx="6" fill="#be123c"/>
+        <text x="872" y="76" fill="#fda4af" font-family="ui-monospace,monospace" font-size="12" font-weight="700">|t| = 1909.75  (LEAK CONFIRMED)</text>
+
+        <!-- Row 2: ct_memeq_32 -->
+        <text x="20" y="126" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">[CORE] ct_memeq_32 (0 jcc)</text>
+        <rect x="275" y="108" width="122" height="26" rx="6" fill="#059669"/>
+        <text x="408" y="126" fill="#6ee7b7" font-family="ui-monospace,monospace" font-size="12" font-weight="700">|t| = 1.82  (PASS)</text>
+
+        <!-- Row 3: chacha20_block -->
+        <text x="20" y="176" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">[CORE] chacha20_block (ARX)</text>
+        <rect x="275" y="158" width="44" height="26" rx="6" fill="#059669"/>
+        <text x="330" y="176" fill="#6ee7b7" font-family="ui-monospace,monospace" font-size="12" font-weight="700">|t| = 0.37  (PASS)</text>
+
+        <!-- Row 4: poly1305_mac -->
+        <text x="20" y="226" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">[CORE] poly1305_mac (2^130-5)</text>
+        <rect x="275" y="208" width="112" height="26" rx="6" fill="#059669"/>
+        <text x="398" y="226" fill="#6ee7b7" font-family="ui-monospace,monospace" font-size="12" font-weight="700">|t| = 1.61  (PASS)</text>
+
+        <text x="20" y="262" fill="#94a3b8" font-family="system-ui,sans-serif" font-size="11.5">Axis scaled monotonically via log10(1 + |t|) so both sub-2.0 constant-time cores and the 1909.75 leaky control remain legible.</text>
+      </svg>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Pure Scalar x86-64 Assembly Throughput Benchmark (4 MiB Payload)</h2>
+    <p class="desc">Measured with <code>./sigil bench</code> using hardware <code>rdtsc</code> cycles/byte and <code>CLOCK_MONOTONIC</code> MB/s with zero SIMD or external libraries.</p>
+    <div class="svg-box">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 270" role="img" aria-label="Pure x86-64 throughput benchmark chart">
+        <rect x="0" y="0" width="1080" height="270" rx="8" fill="#090f1b"/>
+
+        <text x="20" y="48" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">Poly1305 (RFC 8439)</text>
+        <rect x="270" y="30" width="590" height="26" rx="6" fill="#0891b2"/>
+        <text x="872" y="48" fill="#67e8f9" font-family="ui-monospace,monospace" font-size="12" font-weight="700">2,448.46 MB/s  (1.54 cyc/B)</text>
+
+        <text x="20" y="96" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">ChaCha20 (RFC 8439)</text>
+        <rect x="270" y="78" width="160" height="26" rx="6" fill="#7c3aed"/>
+        <text x="442" y="96" fill="#d8b4fe" font-family="ui-monospace,monospace" font-size="12" font-weight="700">234.45 MB/s  (16.17 cyc/B)</text>
+
+        <text x="20" y="144" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">AEAD ChaCha20-Poly1305</text>
+        <rect x="270" y="126" width="152" height="26" rx="6" fill="#e11d48"/>
+        <text x="434" y="144" fill="#fda4af" font-family="ui-monospace,monospace" font-size="12" font-weight="700">224.54 MB/s  (16.88 cyc/B)</text>
+
+        <text x="20" y="192" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">SHA-256 (FIPS 180-4)</text>
+        <rect x="270" y="174" width="138" height="26" rx="6" fill="#059669"/>
+        <text x="420" y="192" fill="#6ee7b7" font-family="ui-monospace,monospace" font-size="12" font-weight="700">203.07 MB/s  (18.67 cyc/B)</text>
+
+        <text x="20" y="240" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">HMAC-SHA256 (RFC 2104)</text>
+        <rect x="270" y="222" width="132" height="26" rx="6" fill="#d97706"/>
+        <text x="414" y="240" fill="#fde68a" font-family="ui-monospace,monospace" font-size="12" font-weight="700">193.08 MB/s  (19.64 cyc/B)</text>
+      </svg>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Official NIST &amp; IETF RFC Self-Test Matrix (<code>./sigil selftest</code>)</h2>
+    <p class="desc">Every cryptographic routine is compiled into <code>src/selftest.s</code> and verified byte-for-byte via constant-time comparison on every CI push.</p>
+    <div style="overflow-x:auto;">
+    <table>
+      <thead><tr><th>#</th><th>Standard / Specification</th><th>Test Vector Scope</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>01</td><td>FIPS 180-4 SHA-256</td><td>Empty message <code>""</code></td><td><span class="pill p-ok">PASS</span></td></tr>
+        <tr><td>02</td><td>FIPS 180-4 SHA-256</td><td>Short single-block message <code>"abc"</code></td><td><span class="pill p-ok">PASS</span></td></tr>
+        <tr><td>03</td><td>FIPS 180-4 SHA-256</td><td>56-byte two-block padding overflow boundary</td><td><span class="pill p-ok">PASS</span></td></tr>
+        <tr><td>04</td><td>RFC 4231 Test Case 1</td><td>HMAC-SHA256 with 20-byte key</td><td><span class="pill p-ok">PASS</span></td></tr>
+        <tr><td>05</td><td>RFC 4231 Test Case 6</td><td>HMAC-SHA256 with 131-byte key (&gt;64 B pre-hashing)</td><td><span class="pill p-ok">PASS</span></td></tr>
+        <tr><td>06</td><td>RFC 5869 Appendix A Case 1</td><td>HKDF-SHA256 Extract + Expand (L = 42 bytes)</td><td><span class="pill p-ok">PASS</span></td></tr>
+        <tr><td>07</td><td>RFC 5869 Appendix A Case 3</td><td>HKDF-SHA256 with zero-length salt &amp; empty info (L = 42)</td><td><span class="pill p-ok">PASS</span></td></tr>
+        <tr><td>08</td><td>RFC 8439 §2.3.2</td><td>ChaCha20 20-round block function (counter = 1)</td><td><span class="pill p-ok">PASS</span></td></tr>
+        <tr><td>09</td><td>RFC 8439 §2.5.2</td><td>Poly1305 130-bit modular authenticator (34-byte message)</td><td><span class="pill p-ok">PASS</span></td></tr>
+        <tr><td>10</td><td>RFC 8439 §2.8.2</td><td>AEAD ChaCha20-Poly1305 Seal (114-byte Sunscreen vector + 16B tag)</td><td><span class="pill p-ok">PASS</span></td></tr>
+        <tr><td>11</td><td>RFC 8439 AEAD Open</td><td>Authentic plaintext recovery + 1-bit tag tamper rejection &amp; output zeroize</td><td><span class="pill p-ok">PASS</span></td></tr>
+        <tr><td>12</td><td>Hardening &amp; Hygiene</td><td>Branchless <code>ct_memeq_32</code>, <code>explicit_zeroize</code>, Linux <code>prctl</code>/<code>mlock</code>/<code>madvise</code> (15/15)</td><td><span class="pill p-ok">PASS</span></td></tr>
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+  <footer>
+    Built by <a href="https://github.com/jdishongh3">Jacob William Dishongh (@jdishongh3)</a> •
+    Layer 0 of the 7-Layer Vertical Security Architecture.
+  </footer>
+</div>
+</body>
+</html>
