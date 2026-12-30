@@ -28,20 +28,80 @@ sha256_init:
     mov qword ptr [rdi + 40], 0
     ret
 
+# Single FIPS 180-4 SHA-256 round with zero register-copy moves:
+# Updates d += temp1 (becomes next e) and h = temp1 + temp2 (becomes next a).
+.macro SHA256_R a, b, c, d, e, f, g, h, off
+    # S1 = rotr(e,6) ^ rotr(e,11) ^ rotr(e,25)
+    mov eax, \e
+    mov edx, \e
+    mov ebp, \e
+    ror eax, 6
+    ror edx, 11
+    ror ebp, 25
+    xor eax, edx
+    xor eax, ebp
+
+    # ch = ((f ^ g) & e) ^ g
+    mov edx, \f
+    xor edx, \g
+    and edx, \e
+    xor edx, \g
+
+    # temp1 = h + S1 + ch + K[rcx+off] + W[rcx+off]
+    add \h, eax
+    add \h, edx
+    add \h, [rbx + rcx*4 + (\off)*4]
+    add \h, [rsp + rcx*4 + (\off)*4]
+    add \d, \h              # new_e = d + temp1
+
+    # S0 = rotr(a,2) ^ rotr(a,13) ^ rotr(a,22)
+    mov eax, \a
+    mov edx, \a
+    mov ebp, \a
+    ror eax, 2
+    ror edx, 13
+    ror ebp, 22
+    xor eax, edx
+    xor eax, ebp
+
+    # maj = (a & (b | c)) | (b & c)
+    mov edx, \b
+    mov ebp, \b
+    or  edx, \c
+    and ebp, \c
+    and edx, \a
+    or  edx, ebp
+
+    # new_a = temp1 + S0 + maj
+    add \h, eax
+    add \h, edx
+.endm
+
 # -----------------------------------------------------------------------------
-# sha256_compress(rdi=ctx, rsi=block64)
-# Pure FIPS 180-4 64-round compression function; scrubs W[64] before return.
+# sha256_compress_blocks(rdi=ctx, rsi=data, rdx=nblocks)
+# Pure FIPS 180-4 64-round compression loop over nblocks 64-byte blocks with
+# 8-way register-rotating unroll (eliminates all 512 register-shift moves/blk).
+# Reuses a single stack W[64] schedule across all blocks in the call and
+# scrubs W[64] via explicit_zeroize + mfence once before returning.
 # -----------------------------------------------------------------------------
-sha256_compress:
+sha256_compress_blocks:
+    test rdx, rdx
+    jz .Lscb_ret_empty
     push rbx
     push rbp
     push r12
     push r13
     push r14
     push r15
-    sub rsp, 280            # 256 bytes W[64] at [rsp] + 16 bytes locals + 8 align
+    sub rsp, 280            # [0..255] W[64], [256] ctx, [264] data, [272] nblocks (16B aligned)
 
-    mov [rsp + 256], rdi    # save ctx ptr
+    mov [rsp + 256], rdi    # ctx
+    mov [rsp + 264], rsi    # data cursor
+    mov [rsp + 272], rdx    # remaining blocks
+    lea rbx, [rip + sha256_K]
+
+.Lscb_block:
+    mov rsi, [rsp + 264]
 
     # Load W[0..15] big-endian -> little-endian
     xor ecx, ecx
@@ -85,6 +145,7 @@ sha256_compress:
 
     # Load working state a..h into registers:
     # r8d=a, r9d=b, r10d=c, r11d=d, r12d=e, r13d=f, r14d=g, r15d=h
+    mov rdi, [rsp + 256]
     mov r8d,  [rdi + 0]
     mov r9d,  [rdi + 4]
     mov r10d, [rdi + 8]
@@ -94,72 +155,19 @@ sha256_compress:
     mov r14d, [rdi + 24]
     mov r15d, [rdi + 28]
 
-    lea rbx, [rip + sha256_K]
     xor ecx, ecx
 
 .Lsc_round:
-    # S1 = rotr(e,6) ^ rotr(e,11) ^ rotr(e,25)
-    mov eax, r12d
-    mov edx, r12d
-    mov ebp, r12d
-    ror eax, 6
-    ror edx, 11
-    ror ebp, 25
-    xor eax, edx
-    xor eax, ebp
+    SHA256_R r8d,  r9d,  r10d, r11d, r12d, r13d, r14d, r15d, 0
+    SHA256_R r15d, r8d,  r9d,  r10d, r11d, r12d, r13d, r14d, 1
+    SHA256_R r14d, r15d, r8d,  r9d,  r10d, r11d, r12d, r13d, 2
+    SHA256_R r13d, r14d, r15d, r8d,  r9d,  r10d, r11d, r12d, 3
+    SHA256_R r12d, r13d, r14d, r15d, r8d,  r9d,  r10d, r11d, 4
+    SHA256_R r11d, r12d, r13d, r14d, r15d, r8d,  r9d,  r10d, 5
+    SHA256_R r10d, r11d, r12d, r13d, r14d, r15d, r8d,  r9d,  6
+    SHA256_R r9d,  r10d, r11d, r12d, r13d, r14d, r15d, r8d,  7
 
-    # ch = (e & f) ^ ((~e) & g)
-    mov edx, r12d
-    and edx, r13d
-    mov ebp, r12d
-    not ebp
-    and ebp, r14d
-    xor edx, ebp
-
-    # temp1 = h + S1 + ch + K[i] + W[i]
-    add eax, r15d
-    add eax, edx
-    add eax, [rbx + rcx*4]
-    add eax, [rsp + rcx*4]
-    mov esi, eax            # esi = temp1
-
-    # S0 = rotr(a,2) ^ rotr(a,13) ^ rotr(a,22)
-    mov eax, r8d
-    mov edx, r8d
-    mov ebp, r8d
-    ror eax, 2
-    ror edx, 13
-    ror ebp, 22
-    xor eax, edx
-    xor eax, ebp
-
-    # maj = (a & b) ^ (a & c) ^ (b & c)
-    mov edx, r8d
-    and edx, r9d
-    mov ebp, r8d
-    and ebp, r10d
-    xor edx, ebp
-    mov ebp, r9d
-    and ebp, r10d
-    xor edx, ebp
-
-    # temp2 = S0 + maj
-    add eax, edx            # eax = temp2
-
-    # Rotate state registers:
-    # h = g; g = f; f = e; e = d + temp1; d = c; c = b; b = a; a = temp1 + temp2
-    mov r15d, r14d
-    mov r14d, r13d
-    mov r13d, r12d
-    mov r12d, r11d
-    add r12d, esi
-    mov r11d, r10d
-    mov r10d, r9d
-    mov r9d,  r8d
-    add eax, esi
-    mov r8d, eax
-
-    inc ecx
+    add ecx, 8
     cmp ecx, 64
     jb .Lsc_round
 
@@ -174,7 +182,11 @@ sha256_compress:
     add [rdi + 24], r14d
     add [rdi + 28], r15d
 
-    # Scrub W[64] schedule from stack
+    add qword ptr [rsp + 264], 64
+    dec qword ptr [rsp + 272]
+    jnz .Lscb_block
+
+    # Scrub W[64] schedule from stack once after processing all blocks
     mov rdi, rsp
     mov rsi, 256
     call explicit_zeroize
@@ -186,6 +198,7 @@ sha256_compress:
     pop r12
     pop rbp
     pop rbx
+.Lscb_ret_empty:
     ret
 
 # -----------------------------------------------------------------------------
@@ -227,17 +240,21 @@ sha256_update:
 
     mov rdi, rbx
     lea rsi, [rbx + 48]
-    call sha256_compress
+    mov edx, 1
+    call sha256_compress_blocks
 
 .Lsu_blocks:
-    cmp r13, 64
-    jb .Lsu_tail
+    mov rdx, r13
+    shr rdx, 6              # nblocks = remaining / 64
+    test rdx, rdx
+    jz .Lsu_tail
+    mov r14, rdx
+    shl r14, 6              # bytes_processed = nblocks * 64
     mov rdi, rbx
     mov rsi, r12
-    call sha256_compress
-    add r12, 64
-    sub r13, 64
-    jmp .Lsu_blocks
+    call sha256_compress_blocks
+    add r12, r14
+    sub r13, r14
 
 .Lsu_tail:
     test r13, r13
@@ -290,7 +307,8 @@ sha256_final:
     rep stosb
     mov rdi, rbx
     lea rsi, [rbx + 48]
-    call sha256_compress
+    mov edx, 1
+    call sha256_compress_blocks
     xor eax, eax            # buf_len now 0
 
 .Lsf_pad_zeros:
@@ -308,7 +326,8 @@ sha256_final:
 
     mov rdi, rbx
     lea rsi, [rbx + 48]
-    call sha256_compress
+    mov edx, 1
+    call sha256_compress_blocks
 
     # Write 8 big-endian words to out32
     xor ecx, ecx

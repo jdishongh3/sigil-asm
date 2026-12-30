@@ -29,6 +29,7 @@
 
 # Compute Welch's |t| * 100 as uint64, plus mean0*100 in rdx and mean1*100 in rcx
 # rdi = acc0, rsi = acc1 -> rax = |t|*100, rdx = mean0*100, rcx = mean1*100
+# Guards against n0 < 2 or n1 < 2 (prevents 0/0 NaN -> INT64_MIN corruption).
 .Lwelch_abs_t:
     movsd xmm0, [rdi + 0]           # n0
     movsd xmm1, [rdi + 8]           # mean0
@@ -36,6 +37,23 @@
     movsd xmm3, [rsi + 0]           # n1
     movsd xmm4, [rsi + 8]           # mean1
     movsd xmm5, [rsi + 16]          # m2_1
+
+    movsd xmm7, [rip + .Ld_100]
+    mulsd xmm1, xmm7
+    cvttsd2si rdx, xmm1             # mean0 * 100 (0 if n0 == 0)
+    mulsd xmm4, xmm7
+    cvttsd2si rcx, xmm4             # mean1 * 100 (0 if n1 == 0)
+
+    # Require at least 2 samples in each class for sample variance n*(n-1) > 0
+    movsd xmm6, [rip + .Ld_two]
+    ucomisd xmm0, xmm6
+    jb .Lwt_insuff
+    ucomisd xmm3, xmm6
+    jb .Lwt_insuff
+
+    # Reload unscaled means for |mean0 - mean1|
+    movsd xmm1, [rdi + 8]
+    movsd xmm4, [rsi + 8]
 
     # var0 / n0 = m2_0 / (n0 * (n0 - 1))
     movsd xmm6, xmm0
@@ -60,13 +78,13 @@
 
     movsd xmm7, [rip + .Ld_100]
     mulsd xmm6, xmm7
+    # Clamp to prevent cvttsd2si overflow on extreme synthetic |t|
+    minsd xmm6, [rip + .Ld_max_t100]
     cvttsd2si rax, xmm6             # |t| * 100
+    ret
 
-    mulsd xmm1, xmm7
-    cvttsd2si rdx, xmm1             # mean0 * 100
-
-    mulsd xmm4, xmm7
-    cvttsd2si rcx, xmm4             # mean1 * 100
+.Lwt_insuff:
+    xor eax, eax
     ret
 
 # xorshift64(rdi=state_ptr) -> rax
@@ -144,7 +162,7 @@
     jmp .Lpar_done
 .Lpar_ctrl_miss:
     mov rdi, 1
-    lea rsi, [rip + .La_noisy]
+    lea rsi, [rip + .La_ctrl_miss]
     call write_cstr
 .Lpar_done:
     pop r15
@@ -156,8 +174,10 @@
 
 # -----------------------------------------------------------------------------
 # run_audit() -> rax (0)
-# Hardware lfence;rdtsc Dudect-style Welch's t-test over 8,192 interleaved
+# Hardware lfence;rdtsc;lfence Dudect-style Welch's t-test over interleaved
 # fixed-vs-random trials across 4 primitives (1 leaky control + 3 CT cores).
+# Uses 64-byte cache-line-aligned frame and immutable pre-filled class buffers
+# selected via CMOVNZ to eliminate store-to-load forwarding & cache-split bias.
 # -----------------------------------------------------------------------------
 run_audit:
     push rbx
@@ -166,23 +186,27 @@ run_audit:
     push r13
     push r14
     push r15
-    sub rsp, 1280
-    # Layout:
-    #   [rsp + 0..23]     acc0 (Welford)
-    #   [rsp + 24..47]    acc1 (Welford)
-    #   [rsp + 48..55]    prng_state
-    #   [rsp + 64..575]   buf_a (512B)
-    #   [rsp + 576..1087] buf_b (512B)
-    #   [rsp + 1088..1151] out64
-    #   [rsp + 1152..1183] rand_key32
-    #   [rsp + 1184..1215] zero_key32
-    #   [rsp + 1216..1231] nonce12
+    mov rbp, rsp                    # save original rsp
+    sub rsp, 1920
+    and rsp, -64                    # guarantee 64-byte cache-line alignment
+    # 64-byte aligned layout (1856 bytes used):
+    #   [rsp + 0..23]      acc0 (Welford)
+    #   [rsp + 24..47]     acc1 (Welford)
+    #   [rsp + 48..55]     prng_state
+    #   [rsp + 64..575]    buf_a (512B, 64B aligned)
+    #   [rsp + 576..1087]  buf_b_eq (512B, 64B aligned — matches buf_a)
+    #   [rsp + 1088..1599] buf_b_ne (512B, 64B aligned — differs at byte 0)
+    #   [rsp + 1600..1663] out64 (64B aligned)
+    #   [rsp + 1664..1727] rand_key32 (64B aligned, own cache line)
+    #   [rsp + 1728..1791] zero_key32 (64B aligned, own cache line)
+    #   [rsp + 1792..1855] nonce12 (64B aligned)
 
     mov rdi, 1
     lea rsi, [rip + .La_hdr]
     call write_cstr
 
     # Seed xorshift64 and random buffers via Linux SYS_getrandom
+    mov qword ptr [rsp + 48], 0
     lea rdi, [rsp + 48]
     mov rsi, 8
     call sys_getrandom
@@ -191,14 +215,24 @@ run_audit:
     mov rax, 0x9e3779b97f4a7c15
     mov [rsp + 48], rax
 .La_seed_ok:
-    lea rdi, [rsp + 1152]
+    lea rdi, [rsp + 1664]
     mov rsi, 32
     call sys_getrandom
-    lea rdi, [rsp + 1184]
-    mov rsi, 48                     # zero_key32 + nonce12
+    cmp rax, 32
+    je .La_rkey_ok
+    # Fallback deterministic non-zero key for timing class 1 if getrandom failed
+    lea rdi, [rsp + 1664]
+    mov al, 0xa5
+    mov rcx, 32
+    cld
+    rep stosb
+.La_rkey_ok:
+    lea rdi, [rsp + 1728]
+    mov rsi, 128                    # zero_key32 + nonce12
     call explicit_zeroize
 
-    # Fill buf_a and buf_b identically (512B)
+    # Pre-fill immutable buffers: buf_a == buf_b_eq, buf_b_ne differs at byte 0
+    cld
     lea rdi, [rsp + 64]
     mov al, 0x42
     mov rcx, 512
@@ -207,6 +241,11 @@ run_audit:
     mov al, 0x42
     mov rcx, 512
     rep stosb
+    lea rdi, [rsp + 1088]
+    mov al, 0x42
+    mov rcx, 512
+    rep stosb
+    mov byte ptr [rsp + 1088], 0xff
 
     # =========================================================================
     # 1. CONTROL: unsafe_memeq (512B early-exit comparator -> MUST show |t| >> 4.5)
@@ -214,33 +253,37 @@ run_audit:
     mov rdi, rsp
     mov rsi, 48
     call explicit_zeroize
-    mov r12d, 8192
+    mov r12d, 8320                  # 128 warmup + 8192 measured trials
 .La1_loop:
     lea rdi, [rsp + 48]
     call .Lxorshift64
     and eax, 1
     mov r13d, eax                   # class: 0 = mismatch byte 0, 1 = full match
-    mov byte ptr [rsp + 576], 0x42
+    lea rbx, [rsp + 1088]           # buf_b_ne
+    lea rcx, [rsp + 576]            # buf_b_eq
     test r13d, r13d
-    jnz .La1_go
-    mov byte ptr [rsp + 576], 0xff  # early exit at byte 0
-.La1_go:
+    cmovnz rbx, rcx
+
     lfence
     rdtsc
+    lfence
     shl rdx, 32
     or rax, rdx
     mov r14, rax
 
     lea rdi, [rsp + 64]
-    lea rsi, [rsp + 576]
+    mov rsi, rbx
     mov rdx, 512
     call unsafe_memeq
 
     lfence
     rdtsc
+    lfence
     shl rdx, 32
     or rax, rdx
     sub rax, r14
+    cmp r12d, 8192                  # discard initial 128 warmup iterations
+    ja .La1_next
     cmp rax, 6000                   # crop OS preemption spikes
     ja .La1_next
 
@@ -270,32 +313,36 @@ run_audit:
     mov rdi, rsp
     mov rsi, 48
     call explicit_zeroize
-    mov r12d, 8192
+    mov r12d, 8320                  # 128 warmup + 8192 measured trials
 .La2_loop:
     lea rdi, [rsp + 48]
     call .Lxorshift64
     and eax, 1
     mov r13d, eax
-    mov byte ptr [rsp + 576], 0x42
+    lea rbx, [rsp + 1088]           # buf_b_ne
+    lea rcx, [rsp + 576]            # buf_b_eq
     test r13d, r13d
-    jnz .La2_go
-    mov byte ptr [rsp + 576], 0xff
-.La2_go:
+    cmovnz rbx, rcx
+
     lfence
     rdtsc
+    lfence
     shl rdx, 32
     or rax, rdx
     mov r14, rax
 
     lea rdi, [rsp + 64]
-    lea rsi, [rsp + 576]
+    mov rsi, rbx
     call ct_memeq_32
 
     lfence
     rdtsc
+    lfence
     shl rdx, 32
     or rax, rdx
     sub rax, r14
+    cmp r12d, 8192
+    ja .La2_next
     cmp rax, 2000
     ja .La2_next
 
@@ -325,34 +372,38 @@ run_audit:
     mov rdi, rsp
     mov rsi, 48
     call explicit_zeroize
-    mov r12d, 4096
+    mov r12d, 4224                  # 128 warmup + 4096 measured trials
 .La3_loop:
     lea rdi, [rsp + 48]
     call .Lxorshift64
     and eax, 1
     mov r13d, eax
-    lea rbx, [rsp + 1184]           # zero key
-    lea rcx, [rsp + 1152]           # random key
+    lea rbx, [rsp + 1728]           # zero key (64B aligned)
+    lea rcx, [rsp + 1664]           # random key (64B aligned)
     test r13d, r13d
     cmovnz rbx, rcx
 
     lfence
     rdtsc
+    lfence
     shl rdx, 32
     or rax, rdx
     mov r14, rax
 
     mov rdi, rbx
     mov esi, 1
-    lea rdx, [rsp + 1216]
-    lea rcx, [rsp + 1088]
+    lea rdx, [rsp + 1792]
+    lea rcx, [rsp + 1600]
     call chacha20_block
 
     lfence
     rdtsc
+    lfence
     shl rdx, 32
     or rax, rdx
     sub rax, r14
+    cmp r12d, 4096
+    ja .La3_next
     cmp rax, 6000
     ja .La3_next
 
@@ -382,19 +433,20 @@ run_audit:
     mov rdi, rsp
     mov rsi, 48
     call explicit_zeroize
-    mov r12d, 4096
+    mov r12d, 4224                  # 128 warmup + 4096 measured trials
 .La4_loop:
     lea rdi, [rsp + 48]
     call .Lxorshift64
     and eax, 1
     mov r13d, eax
-    lea rbx, [rsp + 1184]
-    lea rcx, [rsp + 1152]
+    lea rbx, [rsp + 1728]
+    lea rcx, [rsp + 1664]
     test r13d, r13d
     cmovnz rbx, rcx
 
     lfence
     rdtsc
+    lfence
     shl rdx, 32
     or rax, rdx
     mov r14, rax
@@ -402,14 +454,17 @@ run_audit:
     mov rdi, rbx
     lea rsi, [rsp + 64]
     mov rdx, 64
-    lea rcx, [rsp + 1088]
+    lea rcx, [rsp + 1600]
     call poly1305_mac
 
     lfence
     rdtsc
+    lfence
     shl rdx, 32
     or rax, rdx
     sub rax, r14
+    cmp r12d, 4096
+    ja .La4_next
     cmp rax, 6000
     ja .La4_next
 
@@ -438,11 +493,11 @@ run_audit:
     call write_cstr
 
     mov rdi, rsp
-    mov rsi, 1280
+    mov rsi, 1856
     call explicit_zeroize
 
     xor eax, eax
-    add rsp, 1280
+    mov rsp, rbp
     pop r15
     pop r14
     pop r13
@@ -467,10 +522,10 @@ run_audit:
     mov rsi, rbx
     call write_cstr
 
-    # cycles/byte * 100 = (cycles * 100) / total_bytes
+    # cycles/byte * 100 = (cycles * 100) / total_bytes (128-bit mul avoids truncation)
     mov rax, r13
-    imul rax, rax, 100
-    xor edx, edx
+    mov rcx, 100
+    mul rcx
     div r12
     mov rdi, 1
     mov rsi, rax
@@ -480,16 +535,14 @@ run_audit:
     lea rsi, [rip + .Lb_mid]
     call write_cstr
 
-    # MB/s * 100 = (total_bytes * 100000) / elapsed_ns  (1 MB = 1,000,000 B; ns = 1e-9 s -> B/ns * 1000 = MB/s)
-    # Wait: MB/s = (bytes / 1e6) / (ns / 1e9) = (bytes * 1000) / ns
-    # So MB/s * 100 = (bytes * 100000) / ns
-    test r14, r14
-    jnz .Lpbr_calc
+    # MB/s * 100 = (total_bytes * 100000) / elapsed_ns
+    cmp r14, 1
+    jge .Lpbr_calc
     mov r14, 1
 .Lpbr_calc:
     mov rax, r12
-    imul rax, rax, 100000
-    xor edx, edx
+    mov rcx, 100000
+    mul rcx
     div r14
     mov rdi, 1
     mov rsi, rax
@@ -517,7 +570,7 @@ run_bench:
     push r13
     push r14
     push r15
-    sub rsp, 128            # aead_params[64] + out[64]
+    sub rsp, 136            # aead_params[64] + out[64] + 8B align (48+8+136 = 192, 16B aligned)
 
     mov rdi, 1
     lea rsi, [rip + .Lb_hdr]
@@ -724,7 +777,7 @@ run_bench:
     call explicit_zeroize
 
     xor eax, eax
-    add rsp, 128
+    add rsp, 136
     pop r15
     pop r14
     pop r13
@@ -735,23 +788,26 @@ run_bench:
 
 .section .rodata
 .balign 16
-.Ld_absmask: .quad 0x7fffffffffffffff, 0x7fffffffffffffff
-.Ld_one:     .double 1.0
-.Ld_100:     .double 100.0
-.Ld_eps:     .double 1.0e-9
+.Ld_absmask:  .quad 0x7fffffffffffffff, 0x7fffffffffffffff
+.Ld_one:      .double 1.0
+.Ld_two:      .double 2.0
+.Ld_100:      .double 100.0
+.Ld_eps:      .double 1.0e-9
+.Ld_max_t100: .double 9.0e15
 
-.La_hdr:      .asciz "=== sigil-asm — Hardware rdtsc Dudect Constant-Time Side-Channel Audit ===\n"
-.La_r1:       .asciz "  [CTRL] unsafe_memeq (512B)    | "
-.La_r2:       .asciz "  [CORE] ct_memeq_32 (0 jumps)  | "
-.La_r3:       .asciz "  [CORE] chacha20_block (ARX)   | "
-.La_r4:       .asciz "  [CORE] poly1305_mac (2^130-5) | "
-.La_c0:       .asciz "class0="
-.La_c1:       .asciz " cyc  class1="
-.La_t:        .asciz " cyc  |t|="
-.La_pass:     .asciz "  -> CONSTANT-TIME PASS (|t| < 4.50)\n"
-.La_noisy:    .asciz "  -> HOST JITTER / RE-RUN (|t| >= 4.50)\n"
-.La_leak_ok:  .asciz "  -> TIMING LEAK DETECTED (control confirmed!)\n"
-.La_ftr:      .asciz "--------------------------------------------------------------------------\n"
+.La_hdr:       .asciz "=== sigil-asm — Hardware rdtsc Dudect Constant-Time Side-Channel Audit ===\n"
+.La_r1:        .asciz "  [CTRL] unsafe_memeq (512B)    | "
+.La_r2:        .asciz "  [CORE] ct_memeq_32 (0 jumps)  | "
+.La_r3:        .asciz "  [CORE] chacha20_block (ARX)   | "
+.La_r4:        .asciz "  [CORE] poly1305_mac (2^130-5) | "
+.La_c0:        .asciz "class0="
+.La_c1:        .asciz " cyc  class1="
+.La_t:         .asciz " cyc  |t|="
+.La_pass:      .asciz "  -> CONSTANT-TIME PASS (|t| < 4.50)\n"
+.La_noisy:     .asciz "  -> HOST JITTER / RE-RUN (|t| >= 4.50)\n"
+.La_ctrl_miss: .asciz "  -> CONTROL NOT TRIGGERED (|t| < 4.50; host jitter?)\n"
+.La_leak_ok:   .asciz "  -> TIMING LEAK DETECTED (control confirmed!)\n"
+.La_ftr:       .asciz "--------------------------------------------------------------------------\n"
 
 .Lb_hdr:  .asciz "=== sigil-asm — Pure x86-64 Throughput Microbenchmark (4 MiB payload) ===\n"
 .Lb_n1:   .asciz "  SHA-256 (FIPS 180-4)          : "

@@ -21,8 +21,8 @@ jobs:
           file ./sigil
       - name: Verify ELF security posture & constant-time opcodes
         run: make verify-elf
-      - name: Run official NIST & IETF RFC self-test suite (12 vectors)
-        run: ./sigil selftest
+      - name: Run official NIST & IETF RFC self-test suite (12 vectors) & CLI regression suite
+        run: make test
       - name: Run CLI end-to-end AEAD seal/open & 1-bit tamper rejection tests
         run: |
           KEY="808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"

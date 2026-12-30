@@ -132,11 +132,121 @@ poly1305_block:
     mov [rdi + 48], r12
     mov [rdi + 56], r10
 
+    # Scrub caller-saved secret accumulator & product registers
+    xor eax, eax
+    xor edx, edx
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+
     pop r15
     pop r14
     pop r13
     pop r12
     pop rbx
+    ret
+
+# -----------------------------------------------------------------------------
+# poly1305_blocks(rdi=ctx, rsi=data, rdx=nblocks)
+# Register-resident multi-block constant-time loop for full 16-byte blocks
+# (pad_bit = 1): keeps h0..h2 and r0,r1,s1 live in registers across all blocks.
+# -----------------------------------------------------------------------------
+poly1305_blocks:
+    test rdx, rdx
+    jz .Lpb_ret
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov rbp, rdx            # remaining 16B blocks
+    mov r8,  [rdi + 40]     # h0
+    mov r9,  [rdi + 48]     # h1
+    mov r10, [rdi + 56]     # h2
+    mov r14, [rdi + 0]      # r0
+    mov r15, [rdi + 8]      # r1
+    mov rbx, [rdi + 16]     # s1 = 5*(r1/4)
+
+.Lpb_loop:
+    add r8,  [rsi + 0]
+    adc r9,  [rsi + 8]
+    adc r10, 1              # full block pad_bit = 1
+
+    # 1) h0 * r0
+    mov rax, r8
+    mul r14
+    mov r11, rax            # d0
+    mov r12, rdx            # d1
+    xor r13d, r13d          # d2 = 0
+
+    # 2) h1 * s1
+    mov rax, r9
+    mul rbx
+    add r11, rax
+    adc r12, rdx
+    adc r13, 0
+
+    # 3) h0 * r1 (at 2^64)
+    mov rax, r8
+    mul r15
+    add r12, rax
+    adc r13, rdx
+
+    # 4) h1 * r0 (at 2^64)
+    mov rax, r9
+    mul r14
+    add r12, rax
+    adc r13, rdx
+
+    # 5) h2 * s1 (at 2^64)
+    mov rax, r10
+    mul rbx
+    add r12, rax
+    adc r13, rdx
+
+    # 6) h2 * r0 (at 2^128)
+    mov rax, r10
+    imul rax, r14
+    add r13, rax
+
+    # Partial reduction mod (2^130 - 5)
+    mov r10, r13
+    and r10, 3
+    mov rax, r13
+    shr rax, 2
+    and r13, -4
+    add rax, r13
+    add r11, rax
+    adc r12, 0
+    adc r10, 0
+
+    mov r8, r11
+    mov r9, r12
+    add rsi, 16
+    dec rbp
+    jnz .Lpb_loop
+
+    mov [rdi + 40], r8
+    mov [rdi + 48], r9
+    mov [rdi + 56], r10
+
+    xor eax, eax
+    xor edx, edx
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+.Lpb_ret:
     ret
 
 # -----------------------------------------------------------------------------
@@ -179,15 +289,17 @@ poly1305_update:
     call poly1305_block
 
 .Lpu_full_blocks:
-    cmp r13, 16
-    jb .Lpu_tail
+    mov rdx, r13
+    shr rdx, 4              # nblocks = remaining / 16
+    test rdx, rdx
+    jz .Lpu_tail
+    mov r14, rdx
+    shl r14, 4
     mov rdi, rbx
     mov rsi, r12
-    mov edx, 1
-    call poly1305_block
-    add r12, 16
-    sub r13, 16
-    jmp .Lpu_full_blocks
+    call poly1305_blocks
+    add r12, r14
+    sub r13, r14
 
 .Lpu_tail:
     test r13, r13
@@ -244,6 +356,14 @@ poly1305_finalize_reduce:
 
     mov [rsi + 0], r8
     mov [rsi + 8], r9
+
+    # Scrub secret accumulator & intermediate limbs from caller-saved regs
+    xor eax, eax
+    xor edx, edx
+    xor ecx, ecx
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
     ret
 
 # -----------------------------------------------------------------------------

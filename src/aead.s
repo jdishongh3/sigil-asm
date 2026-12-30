@@ -109,12 +109,52 @@
     ret
 
 # -----------------------------------------------------------------------------
-# aead_seal(rdi=params) -> rax (0)
+# Internal helper: validate aead_params(rdi=params) -> rax (0 ok, -1 invalid)
+# Enforces RFC 8439 §2.8 max message length ((2^32 - 1) * 64 = 0x3fffffffc0)
+# to prevent 32-bit ChaCha20 block counter wrap-around into OTK block 0, plus
+# non-NULL pointer invariants.
+# -----------------------------------------------------------------------------
+.Laead_validate_params:
+    test rdi, rdi
+    jz .Lavp_bad
+    cmp qword ptr [rdi + 0], 0      # key32
+    je .Lavp_bad
+    cmp qword ptr [rdi + 8], 0      # nonce12
+    je .Lavp_bad
+    cmp qword ptr [rdi + 56], 0     # tag16
+    je .Lavp_bad
+    cmp qword ptr [rdi + 24], 0     # aad_len
+    je .Lavp_chk_in
+    cmp qword ptr [rdi + 16], 0     # aad != NULL when aad_len > 0
+    je .Lavp_bad
+.Lavp_chk_in:
+    mov rax, 0x3fffffffc0           # RFC 8439 §2.8 P_MAX = (2^32 - 1) * 64
+    cmp qword ptr [rdi + 40], rax   # in_len <= P_MAX
+    ja .Lavp_bad
+    cmp qword ptr [rdi + 40], 0
+    je .Lavp_ok
+    cmp qword ptr [rdi + 32], 0     # input != NULL when in_len > 0
+    je .Lavp_bad
+    cmp qword ptr [rdi + 48], 0     # output != NULL when in_len > 0
+    je .Lavp_bad
+.Lavp_ok:
+    xor eax, eax
+    ret
+.Lavp_bad:
+    mov rax, -1
+    ret
+
+# -----------------------------------------------------------------------------
+# aead_seal(rdi=params) -> rax (0 on success, -1 on invalid params/overflow)
 # RFC 8439 Section 2.8 AEAD_CHACHA20_POLY1305 authenticated encryption.
 # -----------------------------------------------------------------------------
 aead_seal:
     push rbx
     mov rbx, rdi
+
+    call .Laead_validate_params
+    test rax, rax
+    js .Las_err
 
     # Encrypt plaintext with ChaCha20 starting at block counter = 1
     mov rdi, [rbx + 0]      # key32
@@ -135,15 +175,24 @@ aead_seal:
     pop rbx
     ret
 
+.Las_err:
+    mov rax, -1
+    pop rbx
+    ret
+
 # -----------------------------------------------------------------------------
-# aead_open(rdi=params) -> rax (0 if authentic, -1 if tampered)
+# aead_open(rdi=params) -> rax (0 if authentic, -1 if tampered or invalid)
 # Verifies Poly1305 tag via branchless ct_memeq_16 BEFORE decrypting.
 # Zeroizes output buffer on authentication failure (zero unauthenticated release).
 # -----------------------------------------------------------------------------
 aead_open:
     push rbx
-    sub rsp, 32             # 16B computed_tag + 16B alignment
+    sub rsp, 32             # [0..15] computed_tag, [16..23] verdict, 16B aligned
     mov rbx, rdi
+
+    call .Laead_validate_params
+    test rax, rax
+    js .Lao_invalid
 
     # Compute expected tag over AAD + incoming ciphertext
     mov rdi, rbx
@@ -155,14 +204,15 @@ aead_open:
     mov rdi, rsp
     mov rsi, [rbx + 56]     # expected tag
     call ct_memeq_16
+    mov [rsp + 16], rax     # save verdict while keeping rsp 16-byte aligned
 
     # Scrub computed tag regardless of verdict
-    push rax
-    lea rdi, [rsp + 8]
+    mov rdi, rsp
     mov rsi, 16
     call explicit_zeroize
-    pop rax
 
+    mov rax, [rsp + 16]
+    mov qword ptr [rsp + 16], 0
     test rax, rax
     jz .Lao_tamper
 
@@ -186,6 +236,7 @@ aead_open:
     mov rsi, [rbx + 40]
     call explicit_zeroize
 
+.Lao_invalid:
     mov rax, -1
     add rsp, 32
     pop rbx

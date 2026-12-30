@@ -10,38 +10,47 @@
 # If salt == NULL or salt_len == 0, substitutes 32 zero bytes per RFC 5869.
 # -----------------------------------------------------------------------------
 hkdf_extract:
-    sub rsp, 40             # 32B zero salt + 8B alignment
     test rdi, rdi
     jz .Lhe_zero_salt
     test rsi, rsi
     jz .Lhe_zero_salt
-    call hmac_sha256
-    add rsp, 40
-    ret
+    jmp hmac_sha256         # tail call; preserves 16-byte stack alignment
 
 .Lhe_zero_salt:
-    push rdx
-    push rcx
-    push r8
-    lea rdi, [rsp + 24]
-    mov rsi, 32
-    call explicit_zeroize
-    pop r8
-    pop rcx
-    pop rdx
+    push r12
+    push r13
+    push r14
+    sub rsp, 32             # 32B zero salt (24 + 8 + 32 = 64, 16B aligned)
+    mov r12, rdx            # ikm
+    mov r13, rcx            # ikm_len
+    mov r14, r8             # prk32
+
     mov rdi, rsp
     mov rsi, 32
+    call explicit_zeroize
+
+    mov rdi, rsp
+    mov rsi, 32
+    mov rdx, r12
+    mov rcx, r13
+    mov r8, r14
     call hmac_sha256
-    add rsp, 40
+
+    add rsp, 32
+    pop r14
+    pop r13
+    pop r12
     ret
 
 # -----------------------------------------------------------------------------
 # hkdf_expand(rdi=prk32, rsi=info, rdx=info_len, rcx=okm_out, r8=okm_len) -> rax
 # RFC 5869 Section 2.3: T(i) = HMAC-SHA256(PRK, T(i-1) || info || i).
-# Supports info_len <= 256, okm_len <= 8160 (255*32). Returns 0 on success, -1 err.
-# Stack frame (352 bytes):
+# Streams HMAC-SHA256 so arbitrary info_len is supported; okm_len <= 8160 (255*32).
+# Returns 0 on success, -1 on invalid params.
+# Stack frame (216 bytes, 16B aligned with 6 pushes + ret = 272):
 #   [rsp + 0..31]    T_prev[32]
-#   [rsp + 32..320]  hmac_input[289] (up to 32 + 256 + 1)
+#   [rsp + 32..207]  hmac_sha256_ctx[176]
+#   [rsp + 208]      counter byte i
 # -----------------------------------------------------------------------------
 hkdf_expand:
     push rbx
@@ -50,12 +59,21 @@ hkdf_expand:
     push r13
     push r14
     push r15
-    sub rsp, 360            # 352 bytes + 8 align
+    sub rsp, 216
 
-    cmp rdx, 256
-    ja .Lhx_err
+    test rdi, rdi
+    jz .Lhx_err
     cmp r8, 8160
     ja .Lhx_err
+    test rdx, rdx
+    jz .Lhx_chk_out
+    test rsi, rsi
+    jz .Lhx_err
+.Lhx_chk_out:
+    test r8, r8
+    jz .Lhx_ok
+    test rcx, rcx
+    jz .Lhx_err
 
     mov r12, rdi            # prk32
     mov r13, rsi            # info
@@ -71,36 +89,38 @@ hkdf_expand:
     cmp ebp, 255
     ja .Lhx_err
 
-    lea rdi, [rsp + 32]     # hmac_input write cursor
-    xor r9, r9              # hmac_input total length
+    # T(i) = HMAC-SHA256(prk32, T(i-1) || info || i) via streaming HMAC
+    lea rdi, [rsp + 32]
+    mov rsi, r12
+    mov rdx, 32
+    call hmac_sha256_init
 
-    # If i > 1, prepend T(i-1) (32 bytes)
+    # If i > 1, feed T(i-1) (32 bytes)
     cmp ebp, 1
-    je .Lhx_copy_info
+    je .Lhx_feed_info
+    lea rdi, [rsp + 32]
     mov rsi, rsp
-    mov rcx, 32
-    rep movsb
-    add r9, 32
+    mov rdx, 32
+    call hmac_sha256_update
 
-.Lhx_copy_info:
+.Lhx_feed_info:
     test r14, r14
-    jz .Lhx_append_ctr
+    jz .Lhx_feed_ctr
+    lea rdi, [rsp + 32]
     mov rsi, r13
-    mov rcx, r14
-    rep movsb
-    add r9, r14
+    mov rdx, r14
+    call hmac_sha256_update
 
-.Lhx_append_ctr:
-    mov byte ptr [rdi], bpl
-    inc r9
+.Lhx_feed_ctr:
+    mov byte ptr [rsp + 208], bpl
+    lea rdi, [rsp + 32]
+    lea rsi, [rsp + 208]
+    mov rdx, 1
+    call hmac_sha256_update
 
-    # T(i) = HMAC-SHA256(prk32, hmac_input, r9) -> [rsp + 0..31]
-    mov rdi, r12
-    mov rsi, 32
-    lea rdx, [rsp + 32]
-    mov rcx, r9
-    mov r8, rsp
-    call hmac_sha256
+    lea rdi, [rsp + 32]
+    mov rsi, rsp            # T(i) -> [rsp + 0..31]
+    call hmac_sha256_final
 
     # Copy min(32, remaining) bytes to okm_out
     mov rcx, rbx
@@ -108,6 +128,7 @@ hkdf_expand:
     jbe .Lhx_copy_okm
     mov rcx, 32
 .Lhx_copy_okm:
+    cld
     mov rdi, r15
     mov rsi, rsp
     sub rbx, rcx
@@ -117,10 +138,10 @@ hkdf_expand:
 
 .Lhx_ok:
     mov rdi, rsp
-    mov rsi, 352
+    mov rsi, 216
     call explicit_zeroize
     xor eax, eax
-    add rsp, 360
+    add rsp, 216
     pop r15
     pop r14
     pop r13
@@ -131,10 +152,10 @@ hkdf_expand:
 
 .Lhx_err:
     mov rdi, rsp
-    mov rsi, 352
+    mov rsi, 216
     call explicit_zeroize
     mov rax, -1
-    add rsp, 360
+    add rsp, 216
     pop r15
     pop r14
     pop r13

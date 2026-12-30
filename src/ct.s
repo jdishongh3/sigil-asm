@@ -18,6 +18,7 @@ ct_memeq_16:
     mov rdx, [rdi + 8]
     xor rdx, [rsi + 8]
     or rax, rdx
+    xor edx, edx
     test rax, rax
     setz al
     movzx rax, al
@@ -39,6 +40,9 @@ ct_memeq_32:
     mov r8, [rdi + 24]
     xor r8, [rsi + 24]
     or rax, r8
+    xor edx, edx
+    xor ecx, ecx
+    xor r8d, r8d
     test rax, rax
     setz al
     movzx rax, al
@@ -82,6 +86,7 @@ ct_select_u64:
 # Guaranteed un-eliminable memory scrubbing with memory barrier (mfence).
 # -----------------------------------------------------------------------------
 explicit_zeroize:
+    cld
     xor eax, eax
     mov rcx, rsi
     rep stosb

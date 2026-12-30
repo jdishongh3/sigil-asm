@@ -152,13 +152,18 @@ run_selftest:
     mov rcx, rsp
     mov r8, 42
     call hkdf_expand
-
+    mov rbx, 1
+    test rax, rax
+    jz .Lst06_cmp
+    xor ebx, ebx
+.Lst06_cmp:
     mov rdi, rsp
     lea rsi, [rip + .Le_hkdf1]
     mov rdx, 42
     call ct_memeq
+    and rbx, rax
     lea rdi, [rip + .Lt_06]
-    mov rsi, rax
+    mov rsi, rbx
     call .Lreport_test
 
     # -------------------------------------------------------------------------
@@ -177,13 +182,18 @@ run_selftest:
     mov rcx, rsp
     mov r8, 42
     call hkdf_expand
-
+    mov rbx, 1
+    test rax, rax
+    jz .Lst07_cmp
+    xor ebx, ebx
+.Lst07_cmp:
     mov rdi, rsp
     lea rsi, [rip + .Le_hkdf3]
     mov rdx, 42
     call ct_memeq
+    and rbx, rax
     lea rdi, [rip + .Lt_07]
-    mov rsi, rax
+    mov rsi, rbx
     call .Lreport_test
 
     # -------------------------------------------------------------------------
@@ -239,13 +249,17 @@ run_selftest:
 
     lea rdi, [rsp + 64]
     call aead_seal
-
+    mov rbx, 1
+    test rax, rax
+    jz .Lst10_cmp
+    xor ebx, ebx
+.Lst10_cmp:
     # Verify both 114-byte ciphertext AND 16-byte Poly1305 tag
     lea rdi, [rsp + 128]
     lea rsi, [rip + .Le_aead_ct]
     mov rdx, 114
     call ct_memeq
-    mov rbx, rax
+    and rbx, rax
     lea rdi, [rsp + 384]
     lea rsi, [rip + .Le_aead_tag]
     call ct_memeq_16
@@ -294,7 +308,22 @@ run_selftest:
     cmp rcx, 114
     jb .Lst11_zloop
     test edx, edx
-    jz .Lst11_done
+    jz .Lst11_chk_pmax
+    xor ebx, ebx
+.Lst11_chk_pmax:
+    # Third: verify RFC 8439 §2.8 P_MAX + 1 (0x3fffffffc1) is rejected fail-closed
+    mov rax, 0x3fffffffc1
+    mov [rsp + 64 + 40], rax
+    lea rdi, [rsp + 64]
+    call aead_seal
+    cmp rax, -1
+    je .Lst11_pmax_open
+    xor ebx, ebx
+.Lst11_pmax_open:
+    lea rdi, [rsp + 64]
+    call aead_open
+    cmp rax, -1
+    je .Lst11_done
     xor ebx, ebx
 .Lst11_done:
     lea rdi, [rip + .Lt_11]
@@ -306,6 +335,7 @@ run_selftest:
     # -------------------------------------------------------------------------
     # Fill scratch64 with 0x5A, verify ct_memeq_32 detects 1-bit flip, verify explicit_zeroize wipes it
     mov rbx, 1
+    cld
     lea rdi, [rsp + 432]
     mov al, 0x5a
     mov rcx, 64
@@ -335,7 +365,50 @@ run_selftest:
     cmp rcx, 64
     jb .Lst12_zloop
     test edx, edx
-    jz .Lst12_hchk
+    jz .Lst12_hex_chk
+    xor ebx, ebx
+.Lst12_hex_chk:
+    # Verify branchless hex_nibble boundary values & parse_u64 overflow rejection
+    mov al, '0'
+    call hex_nibble
+    cmp rax, 0
+    je .Lst12_h1
+    xor ebx, ebx
+.Lst12_h1:
+    mov al, '9'
+    call hex_nibble
+    cmp rax, 9
+    je .Lst12_h2
+    xor ebx, ebx
+.Lst12_h2:
+    mov al, 'f'
+    call hex_nibble
+    cmp rax, 15
+    je .Lst12_h3
+    xor ebx, ebx
+.Lst12_h3:
+    mov al, 'A'
+    call hex_nibble
+    cmp rax, 10
+    je .Lst12_h4
+    xor ebx, ebx
+.Lst12_h4:
+    mov al, 'g'
+    call hex_nibble
+    cmp rax, -1
+    je .Lst12_h5
+    xor ebx, ebx
+.Lst12_h5:
+    mov al, '/'
+    call hex_nibble
+    cmp rax, -1
+    je .Lst12_ovf_chk
+    xor ebx, ebx
+.Lst12_ovf_chk:
+    lea rdi, [rip + .Lv_u64_ovf]
+    call parse_u64
+    cmp rax, -1
+    je .Lst12_hchk
     xor ebx, ebx
 .Lst12_hchk:
     # Verify PR_SET_DUMPABLE=0 (bit 0) and PR_SET_NO_NEW_PRIVS=1 (bit 1) succeeded
@@ -366,18 +439,17 @@ run_selftest:
     lea rsi, [rip + .Ls_sum3]
     call write_cstr
 
-    # Return 0 if fail count == 0, else 1
-    xor eax, eax
+    # Return 0 if fail count == 0, else 1 (store in rbx to keep rsp 16-byte aligned)
+    xor ebx, ebx
     test r15, r15
-    setnz al
+    setnz bl
 
     # Scrub selftest stack frame
-    push rax
-    lea rdi, [rsp + 8]
+    mov rdi, rsp
     mov rsi, 512
     call explicit_zeroize
-    pop rax
 
+    mov rax, rbx
     add rsp, 512
     pop r15
     pop r14
@@ -411,6 +483,7 @@ run_selftest:
 .Lv_empty: .byte 0
 .Lv_abc:   .ascii "abc"
 .Lv_sha56: .ascii "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+.Lv_u64_ovf: .asciz "18446744073709551648"
 
 .Le_sha_empty:
     .byte 0xe3,0xb0,0xc4,0x42,0x98,0xfc,0x1c,0x14,0x9a,0xfb,0xf4,0xc8,0x99,0x6f,0xb9,0x24

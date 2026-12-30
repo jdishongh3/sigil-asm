@@ -4,6 +4,8 @@
 .equ PR_SET_DUMPABLE,     4
 .equ PR_SET_NO_NEW_PRIVS, 38
 .equ MADV_DONTDUMP,       16
+.equ MADV_WIPEONFORK,     18
+.equ RLIMIT_CORE,         4
 
 .section .bss
 .balign 4096
@@ -41,6 +43,7 @@ vault_pad:    .space 2784   # pads total vault cleanly to 32768 bytes
 # -----------------------------------------------------------------------------
 sys_hardening_init:
     push rbx
+    sub rsp, 16             # struct rlimit { rlim_cur=0, rlim_max=0 } (16B aligned)
     xor ebx, ebx
 
     # 1. prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)
@@ -86,20 +89,38 @@ sys_hardening_init:
     mov rdx, MADV_DONTDUMP
     syscall
     test rax, rax
-    jnz .Lhi_done
+    jnz .Lhi_extra
     or ebx, 8
+
+.Lhi_extra:
+    # 5. Defense-in-depth (best-effort; preserves 4-bit mask 0..15):
+    #    setrlimit(RLIMIT_CORE, {0, 0}) + madvise(sigil_vault, MADV_WIPEONFORK)
+    mov qword ptr [rsp + 0], 0
+    mov qword ptr [rsp + 8], 0
+    mov rax, 160            # SYS_setrlimit
+    mov rdi, RLIMIT_CORE
+    mov rsi, rsp
+    syscall
+
+    mov rax, 28             # SYS_madvise
+    lea rdi, [rip + sigil_vault]
+    mov rsi, VAULT_SIZE
+    mov rdx, MADV_WIPEONFORK
+    syscall
 
 .Lhi_done:
     mov eax, ebx
+    add rsp, 16
     pop rbx
     ret
 
 # -----------------------------------------------------------------------------
 # sys_vault_teardown()
 # Scrubs the entire 32 KB vault via explicit_zeroize + mfence, unlocks pages,
-# and zeros volatile scratch registers before process termination.
+# and zeros volatile GPRs + all XMM registers before process termination.
 # -----------------------------------------------------------------------------
 sys_vault_teardown:
+    sub rsp, 8              # maintain System V 16-byte stack alignment
     lea rdi, [rip + sigil_vault]
     mov rsi, VAULT_SIZE
     call explicit_zeroize
@@ -109,13 +130,33 @@ sys_vault_teardown:
     mov rsi, VAULT_SIZE
     syscall
 
+    pxor xmm0, xmm0
+    pxor xmm1, xmm1
+    pxor xmm2, xmm2
+    pxor xmm3, xmm3
+    pxor xmm4, xmm4
+    pxor xmm5, xmm5
+    pxor xmm6, xmm6
+    pxor xmm7, xmm7
+    pxor xmm8, xmm8
+    pxor xmm9, xmm9
+    pxor xmm10, xmm10
+    pxor xmm11, xmm11
+    pxor xmm12, xmm12
+    pxor xmm13, xmm13
+    pxor xmm14, xmm14
+    pxor xmm15, xmm15
+
     xor eax, eax
     xor ecx, ecx
     xor edx, edx
+    xor edi, edi
+    xor esi, esi
     xor r8d, r8d
     xor r9d, r9d
     xor r10d, r10d
     xor r11d, r11d
+    add rsp, 8
     ret
 
 .section .note.GNU-stack,"",@progbits

@@ -15,7 +15,9 @@ _start:
     mov r12, [rsp]          # argc
     lea r13, [rsp + 8]      # argv pointer array
     and rsp, -16            # enforce System V 16-byte stack alignment
-    sub rsp, 128            # local scratch (aead_params[64], digest[64])
+    sub rsp, 128            # [0..63] aead_params, [64..95] hkdf lens, [96] argc, [104] argv
+    mov [rsp + 96], r12
+    mov [rsp + 104], r13
 
     # Immediately activate Linux kernel process & vault hardening
     call sys_hardening_init
@@ -87,6 +89,20 @@ _start:
     test rax, rax
     jnz .Lcmd_help
 
+# Internal helper: scrub a NUL-terminated argv string in-place via explicit_zeroize
+.Lscrub_cstr:
+    push rbx
+    test rdi, rdi
+    jz .Lsc_done
+    mov rbx, rdi
+    call str_len
+    mov rdi, rbx
+    mov rsi, rax
+    call explicit_zeroize
+.Lsc_done:
+    pop rbx
+    ret
+
 .Lcmd_usage_err:
     mov rdi, 2
     lea rsi, [rip + .Lm_usage]
@@ -95,16 +111,24 @@ _start:
     jmp .Lexit_clean
 
 .Lcmd_help:
+    cmp r12, 2
+    jne .Lcmd_usage_err
     mov rdi, 1
     lea rsi, [rip + .Lm_usage]
     call write_cstr
+    test rax, rax
+    js .Lio_err
     xor ebx, ebx
     jmp .Lexit_clean
 
 .Lcmd_version:
+    cmp r12, 2
+    jne .Lcmd_usage_err
     mov rdi, 1
     lea rsi, [rip + .Lm_ver]
     call write_cstr
+    test rax, rax
+    js .Lio_err
     xor ebx, ebx
     jmp .Lexit_clean
 
@@ -112,17 +136,23 @@ _start:
 # selftest | audit | bench
 # -----------------------------------------------------------------------------
 .Lcmd_selftest:
+    cmp r12, 2
+    jne .Lcmd_usage_err
     mov rdi, r14
     call run_selftest
     mov rbx, rax
     jmp .Lexit_clean
 
 .Lcmd_audit:
+    cmp r12, 2
+    jne .Lcmd_usage_err
     call run_audit
     mov rbx, rax
     jmp .Lexit_clean
 
 .Lcmd_bench:
+    cmp r12, 2
+    jne .Lcmd_usage_err
     call run_bench
     mov rbx, rax
     jmp .Lexit_clean
@@ -131,7 +161,9 @@ _start:
 # sha256 — streams arbitrary stdin in 4KB chunks and prints 64-char hex digest
 # -----------------------------------------------------------------------------
 .Lcmd_sha256:
-    sub rsp, 128            # sha256_ctx[112]
+    cmp r12, 2
+    jne .Lcmd_usage_err
+    sub rsp, 128            # sha256_ctx[112] (16B aligned)
     mov rdi, rsp
     call sha256_init
 .Ls256_read:
@@ -143,12 +175,19 @@ _start:
     cmp rax, -4             # EINTR
     je .Ls256_read
     test rax, rax
-    jle .Ls256_fin
+    js .Ls256_io_err        # fail-closed on kernel read error (e.g., EISDIR/EIO)
+    jz .Ls256_fin
     mov rdi, rsp
     lea rsi, [rip + vault_in]
     mov rdx, rax
     call sha256_update
     jmp .Ls256_read
+.Ls256_io_err:
+    mov rdi, rsp
+    mov rsi, 112
+    call explicit_zeroize
+    add rsp, 128
+    jmp .Lio_err
 .Ls256_fin:
     mov rdi, rsp
     lea rsi, [rip + vault_tag]
@@ -159,45 +198,76 @@ _start:
     lea rsi, [rip + vault_tag]
     mov rdx, 32
     call write_hex
+    test rax, rax
+    js .Lio_err
     mov rdi, 1
     lea rsi, [rip + .Lm_nl]
     call write_cstr
+    test rax, rax
+    js .Lio_err
     xor ebx, ebx
     jmp .Lexit_clean
 
 # -----------------------------------------------------------------------------
-# hmac <key_hex> — computes RFC 2104 HMAC-SHA256 over stdin (<= 14 KB)
+# hmac <key_hex> — streams arbitrary stdin via RFC 2104 HMAC-SHA256 (keys <= 1024B)
 # -----------------------------------------------------------------------------
 .Lcmd_hmac:
     cmp r12, 3
-    jb .Lcmd_usage_err
+    jne .Lcmd_usage_err
     mov rdi, [r13 + 16]     # argv[2] = key_hex
-    lea rsi, [rip + vault_key]
-    mov rdx, 64
+    lea rsi, [rip + vault_aad]
+    mov rdx, 1024
     call hex_decode_cstr
-    test rax, rax
+    mov rbp, rax            # keylen (or -1)
+    mov rdi, [r13 + 16]     # scrub raw key hex from argv memory immediately
+    call .Lscrub_cstr
+    test rbp, rbp
     js .Lbad_hex
-    mov rbp, rax            # keylen
 
-    xor edi, edi
+    sub rsp, 176            # hmac_sha256_ctx[176] (176 % 16 == 0, 16B aligned)
+    mov rdi, rsp
+    lea rsi, [rip + vault_aad]
+    mov rdx, rbp
+    call hmac_sha256_init
+.Lhmac_read:
+    xor eax, eax            # SYS_read
+    xor edi, edi            # stdin
     lea rsi, [rip + vault_in]
-    mov rdx, 14336
-    call sys_read_all
-    mov rcx, rax            # msglen
-
-    lea rdi, [rip + vault_key]
-    mov rsi, rbp
-    lea rdx, [rip + vault_in]
-    lea r8, [rip + vault_tag]
-    call hmac_sha256
+    mov rdx, 4096
+    syscall
+    cmp rax, -4             # EINTR
+    je .Lhmac_read
+    test rax, rax
+    js .Lhmac_io_err        # fail-closed on read error
+    jz .Lhmac_fin
+    mov rdi, rsp
+    lea rsi, [rip + vault_in]
+    mov rdx, rax
+    call hmac_sha256_update
+    jmp .Lhmac_read
+.Lhmac_io_err:
+    mov rdi, rsp
+    mov rsi, 176
+    call explicit_zeroize
+    add rsp, 176
+    jmp .Lio_err
+.Lhmac_fin:
+    mov rdi, rsp
+    lea rsi, [rip + vault_tag]
+    call hmac_sha256_final
+    add rsp, 176
 
     mov rdi, 1
     lea rsi, [rip + vault_tag]
     mov rdx, 32
     call write_hex
+    test rax, rax
+    js .Lio_err
     mov rdi, 1
     lea rsi, [rip + .Lm_nl]
     call write_cstr
+    test rax, rax
+    js .Lio_err
     xor ebx, ebx
     jmp .Lexit_clean
 
@@ -206,41 +276,45 @@ _start:
 # -----------------------------------------------------------------------------
 .Lcmd_hkdf:
     cmp r12, 6
-    jb .Lcmd_usage_err
+    jne .Lcmd_usage_err
 
-    # Decode IKM -> vault_key (<= 64B)
+    # Decode IKM -> vault_key (<= 64B) & immediately scrub argv[2]
     mov rdi, [r13 + 16]
     lea rsi, [rip + vault_key]
     mov rdx, 64
     call hex_decode_cstr
-    test rax, rax
-    js .Lbad_hex
     mov [rsp + 64], rax     # ikm_len
+    mov rdi, [r13 + 16]
+    call .Lscrub_cstr
+    cmp qword ptr [rsp + 64], 0
+    jl .Lbad_hex
 
-    # Decode Salt -> vault_salt (<= 128B)
+    # Decode Salt -> vault_salt (<= 128B) & immediately scrub argv[3]
     mov rdi, [r13 + 24]
     lea rsi, [rip + vault_salt]
     mov rdx, 128
     call hex_decode_cstr
-    test rax, rax
-    js .Lbad_hex
     mov [rsp + 72], rax     # salt_len
+    mov rdi, [r13 + 24]
+    call .Lscrub_cstr
+    cmp qword ptr [rsp + 72], 0
+    jl .Lbad_hex
 
-    # Decode Info -> vault_aad (<= 256B)
+    # Decode Info -> vault_aad (<= 1024B)
     mov rdi, [r13 + 32]
     lea rsi, [rip + vault_aad]
-    mov rdx, 256
+    mov rdx, 1024
     call hex_decode_cstr
     test rax, rax
     js .Lbad_hex
     mov [rsp + 80], rax     # info_len
 
-    # Parse out_len (1..1024)
+    # Parse out_len (1..8160, full RFC 5869 255*HashLen range; overflow rejected)
     mov rdi, [r13 + 40]
     call parse_u64
     cmp rax, 1
     jl .Lbad_hex
-    cmp rax, 1024
+    cmp rax, 8160
     ja .Lbad_hex
     mov [rsp + 88], rax     # okm_len
 
@@ -264,34 +338,45 @@ _start:
     lea rsi, [rip + vault_out]
     mov rdx, [rsp + 88]
     call write_hex
+    test rax, rax
+    js .Lio_err
     mov rdi, 1
     lea rsi, [rip + .Lm_nl]
     call write_cstr
+    test rax, rax
+    js .Lio_err
     xor ebx, ebx
     jmp .Lexit_clean
 
 # -----------------------------------------------------------------------------
 # seal <key32_hex> <nonce12_hex> <aad_hex>
-# Reads raw plaintext from stdin (<= 14 KB), emits "<ct_hex>:<tag_hex>\n"
+# Reads raw plaintext from stdin (<= 14336B; rejects overflow fail-closed),
+# emits "<ct_hex>:<tag_hex>\n"
 # -----------------------------------------------------------------------------
 .Lcmd_seal:
     cmp r12, 5
-    jb .Lcmd_usage_err
+    jne .Lcmd_usage_err
 
-    # Key (exact 32 bytes)
+    # Key (exact 32 bytes) & immediately scrub argv[2]
     mov rdi, [r13 + 16]
     lea rsi, [rip + vault_key]
     mov rdx, 32
     call hex_decode_cstr
-    cmp rax, 32
+    mov r15, rax
+    mov rdi, [r13 + 16]
+    call .Lscrub_cstr
+    cmp r15, 32
     jne .Lbad_hex
 
-    # Nonce (exact 12 bytes)
+    # Nonce (exact 12 bytes) & immediately scrub argv[3]
     mov rdi, [r13 + 24]
     lea rsi, [rip + vault_nonce]
     mov rdx, 12
     call hex_decode_cstr
-    cmp rax, 12
+    mov r15, rax
+    mov rdi, [r13 + 24]
+    call .Lscrub_cstr
+    cmp r15, 12
     jne .Lbad_hex
 
     # AAD (0..1024 bytes)
@@ -303,11 +388,15 @@ _start:
     js .Lbad_hex
     mov rbp, rax            # aad_len
 
-    # Read plaintext from stdin -> vault_in
+    # Read plaintext from stdin -> vault_in (bounded <= 14336B, zero silent truncation)
     xor edi, edi
     lea rsi, [rip + vault_in]
     mov rdx, 14336
-    call sys_read_all
+    call sys_read_bounded
+    cmp rax, -75            # -EOVERFLOW
+    je .Loverflow_err
+    test rax, rax
+    js .Lio_err
     mov r15, rax            # pt_len
 
     # Populate aead_params at [rsp + 0..63]
@@ -328,49 +417,66 @@ _start:
 
     mov rdi, rsp
     call aead_seal
+    test rax, rax
+    js .Lio_err
 
     # Emit <ct_hex>:<tag_hex>\n
     mov rdi, 1
     lea rsi, [rip + vault_out]
     mov rdx, r15
     call write_hex
+    test rax, rax
+    js .Lio_err
     mov rdi, 1
     lea rsi, [rip + .Lm_colon]
     call write_cstr
+    test rax, rax
+    js .Lio_err
     mov rdi, 1
     lea rsi, [rip + vault_tag]
     mov rdx, 16
     call write_hex
+    test rax, rax
+    js .Lio_err
     mov rdi, 1
     lea rsi, [rip + .Lm_nl]
     call write_cstr
+    test rax, rax
+    js .Lio_err
 
     xor ebx, ebx
     jmp .Lexit_clean
 
 # -----------------------------------------------------------------------------
 # open <key32_hex> <nonce12_hex> <aad_hex> <tag16_hex>
-# Reads ciphertext hex from stdin, verifies Poly1305 tag in constant time
-# BEFORE decrypting, writes plaintext ONLY if authentic (else exit 1, 0 bytes).
+# Streams ciphertext hex from stdin (<= 14336 decoded bytes, matching seal),
+# verifies Poly1305 tag in constant time BEFORE decrypting, writes plaintext
+# ONLY if authentic (else exit 1, 0 bytes emitted).
 # -----------------------------------------------------------------------------
 .Lcmd_open:
     cmp r12, 6
-    jb .Lcmd_usage_err
+    jne .Lcmd_usage_err
 
-    # Key (exact 32 bytes)
+    # Key (exact 32 bytes) & immediately scrub argv[2]
     mov rdi, [r13 + 16]
     lea rsi, [rip + vault_key]
     mov rdx, 32
     call hex_decode_cstr
-    cmp rax, 32
+    mov r15, rax
+    mov rdi, [r13 + 16]
+    call .Lscrub_cstr
+    cmp r15, 32
     jne .Lbad_hex
 
-    # Nonce (exact 12 bytes)
+    # Nonce (exact 12 bytes) & immediately scrub argv[3]
     mov rdi, [r13 + 24]
     lea rsi, [rip + vault_nonce]
     mov rdx, 12
     call hex_decode_cstr
-    cmp rax, 12
+    mov r15, rax
+    mov rdi, [r13 + 24]
+    call .Lscrub_cstr
+    cmp r15, 12
     jne .Lbad_hex
 
     # AAD (0..1024 bytes)
@@ -382,28 +488,84 @@ _start:
     js .Lbad_hex
     mov rbp, rax            # aad_len
 
-    # Tag (exact 16 bytes)
+    # Tag (exact 16 bytes) & immediately scrub argv[5]
     mov rdi, [r13 + 40]
     lea rsi, [rip + vault_tag]
     mov rdx, 16
     call hex_decode_cstr
-    cmp rax, 16
+    mov r15, rax
+    mov rdi, [r13 + 40]
+    call .Lscrub_cstr
+    cmp r15, 16
     jne .Lbad_hex
 
-    # Read ciphertext hex from stdin into vault_out (temp), decode into vault_in
-    xor edi, edi
+    # Stream-read & hex-decode ciphertext stdin in 4KB chunks -> vault_in (<= 14336B)
+    xor r15, r15            # decoded ct_len
+    mov r12, -1             # pending hi nibble (-1 = none, 0..15 = pending)
+    xor r13, r13            # trailing whitespace seen flag
+.Lopen_read_chunk:
+    xor eax, eax            # SYS_read
+    xor edi, edi            # stdin
     lea rsi, [rip + vault_out]
-    mov rdx, 14336
-    call sys_read_all
+    mov rdx, 4096
+    syscall
+    cmp rax, -4             # EINTR
+    je .Lopen_read_chunk
+    test rax, rax
+    js .Lio_err             # fail-closed on kernel read error
+    jz .Lopen_eof
+    mov rbx, rax            # chunk length
+    xor r14, r14            # chunk cursor
+.Lopen_byte_loop:
+    cmp r14, rbx
+    jae .Lopen_read_chunk
+    lea r8, [rip + vault_out]
+    mov al, [r8 + r14]
+    cmp al, 10              # '\n'
+    je .Lopen_ws
+    cmp al, 13              # '\r'
+    je .Lopen_ws
+    cmp al, 32              # ' '
+    je .Lopen_ws
+    cmp al, 9               # '\t'
+    je .Lopen_ws
 
-    lea rdi, [rip + vault_out]
-    mov rsi, rax
-    lea rdx, [rip + vault_in]
-    mov rcx, 7168
-    call hex_decode_len
+    # Reject non-whitespace after trailing whitespace (embedded/leading whitespace)
+    test r13, r13
+    jnz .Lbad_hex
+    call hex_nibble
     test rax, rax
     js .Lbad_hex
-    mov r15, rax            # ct_len
+    test r12, r12
+    js .Lopen_store_hi
+    cmp r15, 14336
+    jae .Loverflow_err
+    shl r12d, 4
+    or r12d, eax
+    lea r8, [rip + vault_in]
+    mov [r8 + r15], r12b
+    inc r15
+    mov r12, -1
+    inc r14
+    jmp .Lopen_byte_loop
+.Lopen_store_hi:
+    mov r12, rax
+    inc r14
+    jmp .Lopen_byte_loop
+.Lopen_ws:
+    inc r13                 # bound trailing whitespace <= 64 bytes (blocks infinite-ws DoS)
+    cmp r13, 64
+    ja .Lbad_hex
+    inc r14
+    jmp .Lopen_byte_loop
+.Lopen_eof:
+    test r12, r12
+    jns .Lbad_hex           # odd number of hex nibbles
+
+    # Scrub temporary hex chunk buffer before aead_open writes plaintext into vault_out
+    lea rdi, [rip + vault_out]
+    mov rsi, 4096
+    call explicit_zeroize
 
     # Populate aead_params
     lea rax, [rip + vault_key]
@@ -431,6 +593,8 @@ _start:
     lea rsi, [rip + vault_out]
     mov rdx, r15
     call sys_write_all
+    test rax, rax
+    js .Lio_err
     xor ebx, ebx
     jmp .Lexit_clean
 
@@ -441,6 +605,20 @@ _start:
     mov ebx, 1
     jmp .Lexit_clean
 
+.Lio_err:
+    mov rdi, 2
+    lea rsi, [rip + .Lm_ioerr]
+    call write_cstr
+    mov ebx, 1
+    jmp .Lexit_clean
+
+.Loverflow_err:
+    mov rdi, 2
+    lea rsi, [rip + .Lm_ovferr]
+    call write_cstr
+    mov ebx, 2
+    jmp .Lexit_clean
+
 .Lbad_hex:
     mov rdi, 2
     lea rsi, [rip + .Lm_badhex]
@@ -448,7 +626,22 @@ _start:
     mov ebx, 2
 
 .Lexit_clean:
-    # Guaranteed vault zeroization + munlock + register scrub before SYS_exit_group
+    # Blanket-scrub all argv[2..argc-1] on every exit path (covers error/usage exits too)
+    mov r12, [rsp + 96]     # argc
+    mov r13, [rsp + 104]    # argv
+    mov r14, 2
+.Lexit_scrub_argv:
+    cmp r14, r12
+    jae .Lexit_scrub_frame
+    mov rdi, [r13 + r14*8]
+    call .Lscrub_cstr
+    inc r14
+    jmp .Lexit_scrub_argv
+.Lexit_scrub_frame:
+    # Scrub _start local stack frame, then vault zeroization + munlock + register scrub
+    mov rdi, rsp
+    mov rsi, 128
+    call explicit_zeroize
     call sys_vault_teardown
     mov rdi, rbx
     call sys_exit
@@ -469,6 +662,8 @@ _start:
 .Lm_nl:     .asciz "\n"
 .Lm_ver:    .asciz "sigil-asm v1.0.0 — 100% pure x86-64 assembly zero-libc constant-time crypto microkernel\n"
 .Lm_badhex: .asciz "error: invalid hex input or parameter length\n"
+.Lm_ioerr:  .asciz "error: I/O read or write failed\n"
+.Lm_ovferr: .asciz "error: stdin exceeds 14336-byte vault buffer limit\n"
 .Lm_tamper: .asciz "error: Poly1305 authentication failed (ciphertext/tag/AAD tampered; plaintext zeroized)\n"
 .Lm_usage:
     .ascii "sigil-asm — Pure x86-64 Assembly Zero-libc Constant-Time Cryptographic Microkernel\n\n"
